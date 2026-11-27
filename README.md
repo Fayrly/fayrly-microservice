@@ -222,12 +222,13 @@ Content-Type: application/json
 ```
 
 `payment_method` is optional and accepts `bca_va`, `bni_va`, `bri_va`,
-`permata_va`, `qris` or `gopay`. With a method, the event service charges the
-Midtrans Core API (`/v2/charge`) and returns instructions the client renders
-itself: `va_number` for virtual accounts, `qr_url` for QRIS/GoPay, `deeplink_url`
-for GoPay, plus `expires_at`. This keeps the payment page on the Fayrly domain.
-Without a method, the response includes `snap_token` and `redirect_url` for the
-Midtrans-hosted Snap page instead.
+`permata_va`, `mandiri_va`, `qris` or `gopay`. With a method, the event service
+charges the Midtrans Core API (`/v2/charge`) and returns instructions the client
+renders itself: `va_number` for virtual accounts, `bill_key` plus `biller_code`
+for Mandiri (`echannel`), `qr_url` for QRIS/GoPay, `deeplink_url` for GoPay, plus
+`expires_at`. This keeps the payment page on the Fayrly domain. Without a method,
+the response includes `snap_token` and `redirect_url` for the Midtrans-hosted Snap
+page instead.
 
 Fetch one order with `GET /api/v1/events/{event_id}/orders/{order_id}`. While an
 order is pending, `POST /api/v1/events/{event_id}/orders/{order_id}/sync` polls
