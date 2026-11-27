@@ -54,7 +54,7 @@ type CreateTicketTypeRequest struct {
 type CreateTicketOrderRequest struct {
 	TicketTypeID  string `json:"ticket_type_id" validate:"required,uuid"`
 	Quantity      int    `json:"quantity" validate:"required,gte=1,lte=10"`
-	PaymentMethod string `json:"payment_method" validate:"omitempty,oneof=bca_va bni_va bri_va permata_va qris gopay"`
+	PaymentMethod string `json:"payment_method" validate:"omitempty,oneof=bca_va bni_va bri_va permata_va mandiri_va qris gopay"`
 }
 
 type TicketOrder struct {
@@ -72,6 +72,8 @@ type TicketOrder struct {
 	PaymentMethod string     `json:"payment_method,omitempty"`
 	PaymentType   string     `json:"payment_type,omitempty"`
 	VANumber      string     `json:"va_number,omitempty"`
+	BillKey       string     `json:"bill_key,omitempty"`
+	BillerCode    string     `json:"biller_code,omitempty"`
 	QRURL         string     `json:"qr_url,omitempty"`
 	DeeplinkURL   string     `json:"deeplink_url,omitempty"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
@@ -185,6 +187,8 @@ type PaymentInstructions struct {
 	PaymentType   string
 	Bank          string
 	VANumber      string
+	BillKey       string
+	BillerCode    string
 	QRURL         string
 	DeeplinkURL   string
 	ExpiresAt     *time.Time
@@ -198,6 +202,11 @@ type coreQRIS struct {
 	Acquirer string `json:"acquirer"`
 }
 
+type coreEChannel struct {
+	BillInfo1 string `json:"bill_info1"`
+	BillInfo2 string `json:"bill_info2"`
+}
+
 type coreChargeRequest struct {
 	PaymentType        string `json:"payment_type"`
 	TransactionDetails struct {
@@ -207,6 +216,7 @@ type coreChargeRequest struct {
 	ItemDetails  []snapItem        `json:"item_details"`
 	BankTransfer *coreBankTransfer `json:"bank_transfer,omitempty"`
 	QRIS         *coreQRIS         `json:"qris,omitempty"`
+	EChannel     *coreEChannel     `json:"echannel,omitempty"`
 }
 
 type coreAction struct {
@@ -229,6 +239,8 @@ type coreChargeResponse struct {
 		VANumber string `json:"va_number"`
 	} `json:"va_numbers"`
 	PermataVANumber string       `json:"permata_va_number"`
+	BillKey         string       `json:"bill_key"`
+	BillerCode      string       `json:"biller_code"`
 	Actions         []coreAction `json:"actions"`
 }
 
@@ -268,6 +280,9 @@ func (m *Midtrans) CreateCharge(ctx context.Context, order *TicketOrder, method 
 		payload.QRIS = &coreQRIS{Acquirer: "gopay"}
 	case "gopay":
 		payload.PaymentType = "gopay"
+	case "mandiri_va":
+		payload.PaymentType = "echannel"
+		payload.EChannel = &coreEChannel{BillInfo1: "Pembayaran tiket", BillInfo2: "Fayrly"}
 	default:
 		bank, ok := coreBanks[method]
 		if !ok {
@@ -323,12 +338,19 @@ func (m *Midtrans) CreateCharge(ctx context.Context, order *TicketOrder, method 
 	} else if result.PermataVANumber != "" {
 		instructions.Bank = "permata"
 		instructions.VANumber = result.PermataVANumber
+	} else if result.BillKey != "" {
+		instructions.Bank = "mandiri"
+		instructions.BillKey = result.BillKey
+		instructions.BillerCode = result.BillerCode
 	}
 	if instructions.PaymentType == "" {
 		instructions.PaymentType = payload.PaymentType
 	}
 	if payload.PaymentType == "bank_transfer" && instructions.VANumber == "" {
 		return PaymentInstructions{}, errors.New("Midtrans charge response omitted the virtual account number")
+	}
+	if payload.PaymentType == "echannel" && (instructions.BillKey == "" || instructions.BillerCode == "") {
+		return PaymentInstructions{}, errors.New("Midtrans charge response omitted the Mandiri bill key")
 	}
 	if payload.PaymentType == "qris" && instructions.QRURL == "" {
 		return PaymentInstructions{}, errors.New("Midtrans charge response omitted the QR code")
@@ -479,7 +501,7 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, requestKey, 
 		var prior TicketOrder
 		if err := tx.Raw(`SELECT id::text AS id,event_id::text AS event_id,ticket_type_id::text AS ticket_type_id,user_id::text AS user_id,
 			event_title,ticket_name,quantity,unit_price,gross_amount,btrim(currency) AS currency,status,payment_method,payment_type,
-			va_number,qr_url,deeplink_url,expires_at,snap_token,redirect_url,created_at,updated_at
+			va_number,bill_key,biller_code,qr_url,deeplink_url,expires_at,snap_token,redirect_url,created_at,updated_at
 			FROM event_ticket_orders WHERE user_id=?::uuid AND request_key=? FOR UPDATE`, userID, requestKey).Scan(&prior).Error; err != nil {
 			return err
 		}
@@ -523,7 +545,7 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, requestKey, 
 		}
 		if resume {
 			result := tx.Exec(`UPDATE event_ticket_orders SET status='pending',midtrans_transaction_id='',payment_type='',
-				snap_token='',redirect_url='',payment_method='',va_number='',qr_url='',deeplink_url='',expires_at=NULL,
+				snap_token='',redirect_url='',payment_method='',va_number='',bill_key='',biller_code='',qr_url='',deeplink_url='',expires_at=NULL,
 				ticket_type_id=?::uuid,event_title=?,ticket_name=?,quantity=?,unit_price=?,
 				gross_amount=?,updated_at=now()
 				WHERE id=?::uuid AND status='failed' AND redirect_url=''`,
@@ -536,14 +558,14 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, requestKey, 
 			}
 			return tx.Raw(`SELECT id::text AS id,event_id::text AS event_id,ticket_type_id::text AS ticket_type_id,
 				user_id::text AS user_id,event_title,ticket_name,quantity,unit_price,gross_amount,btrim(currency) AS currency,
-				status,payment_method,payment_type,va_number,qr_url,deeplink_url,expires_at,snap_token,created_at,updated_at
+				status,payment_method,payment_type,va_number,bill_key,biller_code,qr_url,deeplink_url,expires_at,snap_token,created_at,updated_at
 				FROM event_ticket_orders WHERE id=?::uuid`, prior.ID).Scan(&order).Error
 		}
 		if err := tx.Raw(`INSERT INTO event_ticket_orders (id,request_key,event_id,ticket_type_id,user_id,event_title,ticket_name,quantity,unit_price,gross_amount,currency)
 			VALUES (?::uuid,?,?,?::uuid,?::uuid,?,?,?,?,?,?)
 			RETURNING id::text AS id,event_id::text AS event_id,ticket_type_id::text AS ticket_type_id,user_id::text AS user_id,
 			event_title,ticket_name,quantity,unit_price,gross_amount,btrim(currency) AS currency,status,payment_method,payment_type,
-			va_number,qr_url,deeplink_url,expires_at,snap_token,created_at,updated_at`,
+			va_number,bill_key,biller_code,qr_url,deeplink_url,expires_at,snap_token,created_at,updated_at`,
 			id, requestKey, ticket.EventID, ticketTypeID, userID, ticket.EventTitle, ticket.Name, quantity, ticket.Price, amount, ticket.Currency).Scan(&order).Error; err != nil {
 			return err
 		}
@@ -577,7 +599,7 @@ func (r *Repository) GetTicketOrder(ctx context.Context, eventID, id, userID str
 	var row TicketOrder
 	err := r.db.WithContext(ctx).Raw(`SELECT id::text AS id,event_id::text AS event_id,ticket_type_id::text AS ticket_type_id,
 		user_id::text AS user_id,event_title,ticket_name,quantity,unit_price,gross_amount,btrim(currency) AS currency,
-		status,payment_method,payment_type,va_number,qr_url,deeplink_url,expires_at,snap_token,redirect_url,created_at,updated_at
+		status,payment_method,payment_type,va_number,bill_key,biller_code,qr_url,deeplink_url,expires_at,snap_token,redirect_url,created_at,updated_at
 		FROM event_ticket_orders
 		WHERE id=?::uuid AND event_id=?::uuid AND user_id=?::uuid`, id, eventID, userID).Scan(&row).Error
 	if err != nil {
@@ -591,10 +613,10 @@ func (r *Repository) GetTicketOrder(ctx context.Context, eventID, id, userID str
 
 func (r *Repository) SavePaymentInstructions(ctx context.Context, orderID, method string, instructions PaymentInstructions) error {
 	return r.db.WithContext(ctx).Exec(`UPDATE event_ticket_orders SET payment_method=?,midtrans_transaction_id=?,payment_type=?,
-		va_number=?,qr_url=?,deeplink_url=?,expires_at=?,updated_at=now()
+		va_number=?,bill_key=?,biller_code=?,qr_url=?,deeplink_url=?,expires_at=?,updated_at=now()
 		WHERE id=?::uuid AND status='pending'`,
 		method, instructions.TransactionID, instructions.PaymentType, instructions.VANumber,
-		instructions.QRURL, instructions.DeeplinkURL, instructions.ExpiresAt, orderID).Error
+		instructions.BillKey, instructions.BillerCode, instructions.QRURL, instructions.DeeplinkURL, instructions.ExpiresAt, orderID).Error
 }
 
 func (r *Repository) ApplyNotification(ctx context.Context, n midtransNotification) error {
