@@ -209,6 +209,16 @@ func TestCreateChargeMethods(t *testing.T) {
 				}
 			},
 		},
+		{
+			method:      "mandiri_va",
+			paymentType: "echannel",
+			response:    `{"status_code":"201","transaction_id":"tx-5","payment_type":"echannel","bill_key":"123456789012","biller_code":"70012"}`,
+			assertPrice: func(t *testing.T, got PaymentInstructions) {
+				if got.BillKey != "123456789012" || got.BillerCode != "70012" || got.Bank != "mandiri" {
+					t.Errorf("unexpected Mandiri instructions: %+v", got)
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -233,6 +243,9 @@ func TestCreateChargeMethods(t *testing.T) {
 				}
 				if tc.method == "qris" && (payload.QRIS == nil || payload.QRIS.Acquirer != "gopay") {
 					t.Errorf("unexpected qris config: %+v", payload.QRIS)
+				}
+				if tc.method == "mandiri_va" && (payload.EChannel == nil || payload.EChannel.BillInfo1 == "" || payload.EChannel.BillInfo2 == "") {
+					t.Errorf("unexpected echannel config: %+v", payload.EChannel)
 				}
 				if payload.TransactionDetails.OrderID != "order-1" || payload.TransactionDetails.GrossAmount != 300000 {
 					t.Errorf("unexpected transaction details: %+v", payload.TransactionDetails)
@@ -273,6 +286,19 @@ func TestCreateChargeRequiresInstruction(t *testing.T) {
 	order := &TicketOrder{ID: "order-1", TicketTypeID: "ticket-1", TicketName: "General", UnitPrice: 1000, Quantity: 1, GrossAmount: 1000}
 	if _, err := midtrans.CreateCharge(context.Background(), order, "bca_va"); err == nil {
 		t.Fatal("expected an error when the VA number is missing")
+	}
+}
+
+func TestCreateChargeMandiriRequiresBillKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status_code":"201","transaction_id":"tx-1","payment_type":"echannel","biller_code":"70012"}`)
+	}))
+	defer server.Close()
+	midtrans := NewMidtrans(MidtransConfig{ServerKey: testServerKey, CoreBaseURL: server.URL})
+	order := &TicketOrder{ID: "order-1", TicketTypeID: "ticket-1", TicketName: "General", UnitPrice: 1000, Quantity: 1, GrossAmount: 1000}
+	if _, err := midtrans.CreateCharge(context.Background(), order, "mandiri_va"); err == nil {
+		t.Fatal("expected an error when the bill key is missing")
 	}
 }
 
