@@ -231,16 +231,14 @@ for event in EVENTS:
         {
             'name': 'Reguler',
             'description': 'Akses masuk reguler untuk 1 orang.',
-            'price': event['price_min'],
-            'quota': max(1, event['capacity'] // 2),
-            'active': True,
+            'price': max(10000, event['price_min']),
+            'capacity': max(1, event['capacity'] // 2),
         },
         {
             'name': 'VIP',
             'description': 'Akses area prioritas dan fasilitas VIP.',
-            'price': event['price_max'],
-            'quota': max(1, event['capacity'] // 4),
-            'active': True,
+            'price': max(25000, event['price_max']),
+            'capacity': max(1, event['capacity'] // 4),
         },
     ]
     for tier in tiers:
