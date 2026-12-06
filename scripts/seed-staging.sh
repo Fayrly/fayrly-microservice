@@ -226,7 +226,6 @@ for event in EVENTS:
         print(f"  lewati (slug dipakai): {event['slug']}")
         continue
     event_id = payload['data']['id']
-    api('POST', f'/api/v1/events/{event_id}/status', tokens[event['owner']], {'status': 'published'}, expected=(200, 409))
     tiers = [
         {
             'name': 'Reguler',
@@ -243,6 +242,7 @@ for event in EVENTS:
     ]
     for tier in tiers:
         api('POST', f'/api/v1/events/{event_id}/ticket-types', tokens[event['owner']], tier, expected=(201, 409))
+    api('POST', f'/api/v1/events/{event_id}/status', tokens[event['owner']], {'status': 'published'}, expected=(200, 409))
     created += 1
     published += 1
     print(f"  dibuat + published: {event['title']}")
