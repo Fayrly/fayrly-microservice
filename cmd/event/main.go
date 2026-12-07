@@ -59,7 +59,13 @@ func run(logger *slog.Logger) error {
 	}
 
 	repo := event.NewRepository(db)
-	service := event.NewService(repo)
+	mailer := event.NewMailer(event.MailerConfig{
+		Mode:         config.String("MAIL_MODE", "auto"),
+		ResendAPIKey: config.String("RESEND_API_KEY", ""),
+		From:         config.String("TICKET_MAIL_FROM", "Fayrly <tickets@fayrly.my.id>"),
+		Logger:       logger,
+	})
+	service := event.NewService(repo, mailer)
 	handler := event.NewHandler(service)
 	serverKey := config.String("MIDTRANS_SERVER_KEY", "")
 	if serverKey != "" {
@@ -80,6 +86,6 @@ func run(logger *slog.Logger) error {
 	router := event.NewRouter(handler, tokens, func(ctx context.Context) error { return database.Ping(ctx, db) })
 
 	server := httpx.NewServer(config.String("EVENT_ADDR", ":8083"), httpx.ApplyDefaults(router, logger), logger)
-	logger.Info("event service starting", "addr", server.Addr)
+	logger.Info("event service starting", "addr", server.Addr, "mail_enabled", mailer.Enabled())
 	return httpx.Run(ctx, server, logger)
 }

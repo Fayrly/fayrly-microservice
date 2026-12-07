@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -20,15 +21,16 @@ import (
 )
 
 var (
-	ErrTicketNotFound       = errors.New("ticket type not found")
-	ErrTicketsUnavailable   = errors.New("not enough tickets available")
-	ErrEventCapacityFull    = errors.New("event capacity is full")
-	ErrOrderNotFound        = errors.New("ticket order not found")
-	ErrPaymentInProgress    = errors.New("payment initialization is still in progress; retry with the same idempotency key")
-	ErrUnsupportedCurrency  = errors.New("Midtrans checkout supports IDR only")
-	ErrTicketCurrencyLocked = errors.New("event currency cannot change after ticket types are created")
-	ErrMidtransUnavailable  = errors.New("Midtrans payment initialization failed")
-	ErrTicketTypeExists     = errors.New("ticket type name already exists for this event")
+	ErrTicketNotFound        = errors.New("ticket type not found")
+	ErrTicketsUnavailable    = errors.New("not enough tickets available")
+	ErrEventCapacityFull     = errors.New("event capacity is full")
+	ErrOrderNotFound         = errors.New("ticket order not found")
+	ErrPaymentInProgress     = errors.New("payment initialization is still in progress; retry with the same idempotency key")
+	ErrUnsupportedCurrency   = errors.New("Midtrans checkout supports IDR only")
+	ErrTicketCurrencyLocked  = errors.New("event currency cannot change after ticket types are created")
+	ErrMidtransUnavailable   = errors.New("Midtrans payment initialization failed")
+	ErrTicketTypeExists      = errors.New("ticket type name already exists for this event")
+	ErrTicketMailUnavailable = errors.New("ticket email delivery is not configured")
 )
 
 type TicketType struct {
@@ -486,7 +488,7 @@ func (r *Repository) ListTicketTypes(ctx context.Context, eventID string, includ
 	return rows, err
 }
 
-func (r *Repository) CreateTicketOrder(ctx context.Context, userID, requestKey, eventID, ticketTypeID string, quantity int) (*TicketOrder, error) {
+func (r *Repository) CreateTicketOrder(ctx context.Context, userID, buyerEmail, requestKey, eventID, ticketTypeID string, quantity int) (*TicketOrder, error) {
 	var order TicketOrder
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var ticket struct {
@@ -559,9 +561,9 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, requestKey, 
 			result := tx.Exec(`UPDATE event_ticket_orders SET status='pending',midtrans_transaction_id='',payment_type='',
 				snap_token='',redirect_url='',payment_method='',va_number='',bill_key='',biller_code='',qr_url='',deeplink_url='',expires_at=NULL,
 				ticket_type_id=?::uuid,event_title=?,ticket_name=?,quantity=?,unit_price=?,
-				gross_amount=?,updated_at=now()
+				gross_amount=?,buyer_email=?,updated_at=now()
 				WHERE id=?::uuid AND status='failed' AND redirect_url=''`,
-				ticketTypeID, ticket.EventTitle, ticket.Name, quantity, ticket.Price, amount, prior.ID)
+				ticketTypeID, ticket.EventTitle, ticket.Name, quantity, ticket.Price, amount, buyerEmail, prior.ID)
 			if result.Error != nil {
 				return result.Error
 			}
@@ -577,12 +579,12 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, requestKey, 
 			order.InvoiceNumber = makeInvoiceNumber(order.ID)
 			return nil
 		}
-		if err := tx.Raw(`INSERT INTO event_ticket_orders (id,request_key,event_id,ticket_type_id,user_id,event_title,ticket_name,quantity,unit_price,gross_amount,currency)
-			VALUES (?::uuid,?,?,?::uuid,?::uuid,?,?,?,?,?,?)
+		if err := tx.Raw(`INSERT INTO event_ticket_orders (id,request_key,event_id,ticket_type_id,user_id,buyer_email,event_title,ticket_name,quantity,unit_price,gross_amount,currency)
+			VALUES (?::uuid,?,?,?::uuid,?::uuid,?,?,?,?,?,?,?)
 			RETURNING id::text AS id,event_id::text AS event_id,ticket_type_id::text AS ticket_type_id,user_id::text AS user_id,
 			event_title,ticket_name,quantity,unit_price,gross_amount,btrim(currency) AS currency,status,payment_method,payment_type,
 			va_number,bill_key,biller_code,qr_url,deeplink_url,expires_at,snap_token,created_at,updated_at`,
-			id, requestKey, ticket.EventID, ticketTypeID, userID, ticket.EventTitle, ticket.Name, quantity, ticket.Price, amount, ticket.Currency).Scan(&order).Error; err != nil {
+			id, requestKey, ticket.EventID, ticketTypeID, userID, strings.TrimSpace(buyerEmail), ticket.EventTitle, ticket.Name, quantity, ticket.Price, amount, ticket.Currency).Scan(&order).Error; err != nil {
 			return err
 		}
 		order.InvoiceNumber = makeInvoiceNumber(order.ID)
@@ -637,7 +639,9 @@ func (r *Repository) SavePaymentInstructions(ctx context.Context, orderID, metho
 		instructions.BillKey, instructions.BillerCode, instructions.QRURL, instructions.DeeplinkURL, instructions.ExpiresAt, orderID).Error
 }
 
-func (r *Repository) ApplyNotification(ctx context.Context, n midtransNotification) error {
+// ApplyNotification writes a Midtrans notification to the order and reports
+// whether this call moved the order into the paid state.
+func (r *Repository) ApplyNotification(ctx context.Context, n midtransNotification) (bool, error) {
 	status := ""
 	switch {
 	case isSuccessfulNotification(n):
@@ -651,9 +655,10 @@ func (r *Repository) ApplyNotification(ctx context.Context, n midtransNotificati
 	case n.TransactionStatus == "pending" || (n.TransactionStatus == "capture" && !strings.EqualFold(n.FraudStatus, "accept")):
 		status = "pending"
 	default:
-		return errors.New("unsupported Midtrans transaction status")
+		return false, errors.New("unsupported Midtrans transaction status")
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	paid := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row struct {
 			TicketTypeID string
 			Quantity     int
@@ -674,6 +679,7 @@ func (r *Repository) ApplyNotification(ctx context.Context, n midtransNotificati
 			return nil
 		}
 		if status == "paid" {
+			paid = true
 			if err := tx.Exec(`UPDATE event_ticket_types SET reserved=greatest(0,reserved-?),sold=sold+?,updated_at=now() WHERE id=?::uuid`, row.Quantity, row.Quantity, row.TicketTypeID).Error; err != nil {
 				return err
 			}
@@ -684,6 +690,27 @@ func (r *Repository) ApplyNotification(ctx context.Context, n midtransNotificati
 		}
 		return tx.Exec(`UPDATE event_ticket_orders SET status=?,midtrans_transaction_id=?,payment_type=?,updated_at=now() WHERE id=?::uuid`, status, n.TransactionID, n.PaymentType, n.OrderID).Error
 	})
+	if err != nil {
+		return false, err
+	}
+	return paid, nil
+}
+
+// TicketEmailForOrder loads the buyer email and event details for a paid order.
+func (r *Repository) TicketEmailForOrder(ctx context.Context, orderID string) (TicketEmail, error) {
+	var ticket TicketEmail
+	err := r.db.WithContext(ctx).Raw(`SELECT o.buyer_email AS "to",o.event_title,o.ticket_name,o.quantity,o.unit_price,
+		o.gross_amount AS total,o.payment_method,o.va_number,e.starts_at AS event_starts_at,e.venue_name,e.venue_address
+		FROM event_ticket_orders o JOIN events e ON e.id=o.event_id WHERE o.id=?::uuid`, orderID).Scan(&ticket).Error
+	if err != nil {
+		return TicketEmail{}, err
+	}
+	if ticket.EventTitle == "" {
+		return TicketEmail{}, ErrOrderNotFound
+	}
+	ticket.InvoiceNumber = makeInvoiceNumber(orderID)
+	ticket.To = strings.TrimSpace(ticket.To)
+	return ticket, nil
 }
 
 func (s *Service) CreateTicketType(ctx context.Context, eventID string, req CreateTicketTypeRequest) (*TicketType, error) {
@@ -694,8 +721,8 @@ func (s *Service) ListTicketTypes(ctx context.Context, eventID string, includeIn
 	return s.repo.ListTicketTypes(ctx, eventID, includeInactive)
 }
 
-func (s *Service) CreateTicketOrder(ctx context.Context, principalUserID, requestKey, eventID string, req CreateTicketOrderRequest, gateway *Midtrans) (*TicketOrder, error) {
-	order, err := s.repo.CreateTicketOrder(ctx, principalUserID, requestKey, eventID, req.TicketTypeID, req.Quantity)
+func (s *Service) CreateTicketOrder(ctx context.Context, principalUserID, buyerEmail, requestKey, eventID string, req CreateTicketOrderRequest, gateway *Midtrans) (*TicketOrder, error) {
+	order, err := s.repo.CreateTicketOrder(ctx, principalUserID, buyerEmail, requestKey, eventID, req.TicketTypeID, req.Quantity)
 	if err != nil {
 		return nil, err
 	}
@@ -750,8 +777,12 @@ func (s *Service) SyncTicketOrder(ctx context.Context, gateway *Midtrans, eventI
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrMidtransUnavailable, err)
 	}
-	if err := s.repo.ApplyNotification(ctx, notification); err != nil {
+	paid, err := s.repo.ApplyNotification(ctx, notification)
+	if err != nil {
 		return nil, err
+	}
+	if paid {
+		s.sendTicketEmail(ctx, orderID)
 	}
 	return s.repo.GetTicketOrder(ctx, eventID, orderID, userID)
 }
@@ -765,7 +796,39 @@ func (s *Service) ApplyPaymentNotification(ctx context.Context, gateway *Midtran
 	if !gateway.VerifyNotification(n) {
 		return errors.New("invalid Midtrans notification signature")
 	}
-	return s.repo.ApplyNotification(ctx, n)
+	paid, err := s.repo.ApplyNotification(ctx, n)
+	if err != nil {
+		return err
+	}
+	if paid {
+		s.sendTicketEmail(ctx, n.OrderID)
+	}
+	return nil
+}
+
+// sendTicketEmail delivers the e-ticket after a successful payment. Delivery
+// problems are logged and never fail the payment flow.
+func (s *Service) sendTicketEmail(ctx context.Context, orderID string) {
+	if s.mailer == nil || !s.mailer.Enabled() {
+		slog.Debug("ticket email delivery is disabled", "order_id", orderID)
+		return
+	}
+	ticket, err := s.repo.TicketEmailForOrder(ctx, orderID)
+	if err != nil {
+		slog.Error("load ticket email details", "order_id", orderID, "error", err)
+		return
+	}
+	if ticket.To == "" {
+		slog.Warn("ticket email skipped: order has no buyer email", "order_id", orderID)
+		return
+	}
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := s.mailer.SendTicket(sendCtx, ticket); err != nil {
+		slog.Error("send ticket email", "order_id", orderID, "error", err)
+		return
+	}
+	slog.Info("ticket email sent", "order_id", orderID, "invoice", ticket.InvoiceNumber)
 }
 
 var _ = subtle.ConstantTimeCompare

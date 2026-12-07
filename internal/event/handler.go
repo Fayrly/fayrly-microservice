@@ -69,7 +69,7 @@ func (h *Handler) CreateTicketOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal := authn.FromContext(r.Context())
-	order, err := h.service.CreateTicketOrder(r.Context(), principal.UserID, key, r.PathValue("id"), req, h.payments)
+	order, err := h.service.CreateTicketOrder(r.Context(), principal.UserID, principal.Email, key, r.PathValue("id"), req, h.payments)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrTicketNotFound):
