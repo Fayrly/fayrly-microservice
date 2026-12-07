@@ -107,6 +107,17 @@ func TestCreateSnap(t *testing.T) {
 	}
 }
 
+func TestInvoiceNumberIsStableAndDoesNotExposeOrderID(t *testing.T) {
+	orderID := "12345678-abcd-4def-8123-456789abcdef"
+	got := makeInvoiceNumber(orderID)
+	if got != "FAY-12345678" {
+		t.Fatalf("makeInvoiceNumber(%q) = %q", orderID, got)
+	}
+	if got == orderID {
+		t.Fatal("invoice number must not be the raw order ID")
+	}
+}
+
 func TestCreateSnapErrors(t *testing.T) {
 	order := &TicketOrder{ID: "order-1", TicketTypeID: "ticket-1", TicketName: "General", UnitPrice: 1000, Quantity: 1, GrossAmount: 1000}
 

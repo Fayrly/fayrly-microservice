@@ -59,6 +59,7 @@ type CreateTicketOrderRequest struct {
 
 type TicketOrder struct {
 	ID            string     `json:"id"`
+	InvoiceNumber string     `json:"invoice_number"`
 	EventID       string     `json:"event_id"`
 	TicketTypeID  string     `json:"ticket_type_id"`
 	UserID        string     `json:"user_id,omitempty"`
@@ -81,6 +82,16 @@ type TicketOrder struct {
 	RedirectURL   string     `json:"redirect_url,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// makeInvoiceNumber derives the customer-facing invoice number from an order
+// ID. It is stable for a given order and never exposes the full UUID.
+func makeInvoiceNumber(orderID string) string {
+	compact := strings.ReplaceAll(strings.TrimSpace(orderID), "-", "")
+	if len(compact) > 8 {
+		compact = compact[:8]
+	}
+	return "FAY-" + compact
 }
 
 type MidtransConfig struct {
@@ -507,6 +518,7 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, requestKey, 
 		}
 		resume := false
 		if prior.ID != "" {
+			prior.InvoiceNumber = makeInvoiceNumber(prior.ID)
 			switch {
 			case prior.Status == "pending" && (prior.RedirectURL != "" || prior.PaymentMethod != ""):
 				order = prior
@@ -556,10 +568,14 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, requestKey, 
 			if result.RowsAffected == 0 {
 				return ErrPaymentInProgress
 			}
-			return tx.Raw(`SELECT id::text AS id,event_id::text AS event_id,ticket_type_id::text AS ticket_type_id,
+			if err := tx.Raw(`SELECT id::text AS id,event_id::text AS event_id,ticket_type_id::text AS ticket_type_id,
 				user_id::text AS user_id,event_title,ticket_name,quantity,unit_price,gross_amount,btrim(currency) AS currency,
 				status,payment_method,payment_type,va_number,bill_key,biller_code,qr_url,deeplink_url,expires_at,snap_token,created_at,updated_at
-				FROM event_ticket_orders WHERE id=?::uuid`, prior.ID).Scan(&order).Error
+				FROM event_ticket_orders WHERE id=?::uuid`, prior.ID).Scan(&order).Error; err != nil {
+				return err
+			}
+			order.InvoiceNumber = makeInvoiceNumber(order.ID)
+			return nil
 		}
 		if err := tx.Raw(`INSERT INTO event_ticket_orders (id,request_key,event_id,ticket_type_id,user_id,event_title,ticket_name,quantity,unit_price,gross_amount,currency)
 			VALUES (?::uuid,?,?,?::uuid,?::uuid,?,?,?,?,?,?)
@@ -569,6 +585,7 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, requestKey, 
 			id, requestKey, ticket.EventID, ticketTypeID, userID, ticket.EventTitle, ticket.Name, quantity, ticket.Price, amount, ticket.Currency).Scan(&order).Error; err != nil {
 			return err
 		}
+		order.InvoiceNumber = makeInvoiceNumber(order.ID)
 		return nil
 	})
 	if err != nil {
@@ -608,6 +625,7 @@ func (r *Repository) GetTicketOrder(ctx context.Context, eventID, id, userID str
 	if row.ID == "" {
 		return nil, ErrOrderNotFound
 	}
+	row.InvoiceNumber = makeInvoiceNumber(row.ID)
 	return &row, nil
 }
 
