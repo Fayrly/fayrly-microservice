@@ -25,6 +25,7 @@ type TicketEmail struct {
 	Total         int64
 	Currency      string
 	PaymentMethod string
+	PaymentType   string
 	VANumber      string
 	EventStartsAt time.Time
 	VenueName     string
@@ -53,7 +54,11 @@ func NewMailer(cfg MailerConfig) TicketMailer {
 	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
 	switch mode {
 	case "log":
-		return &logTicketMailer{logger: cfg.Logger}
+		logger := cfg.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		return &logTicketMailer{logger: logger}
 	case "off", "disabled":
 		return disabledTicketMailer{}
 	}
@@ -143,7 +148,12 @@ func ticketEmailSubject(ticket TicketEmail) string {
 }
 
 func paymentSummary(ticket TicketEmail) string {
+	// Core API charges store a friendly method (bca_va, qris, ...), while Snap
+	// checkouts only carry the Midtrans payment type, so fall back to it.
 	label := strings.TrimSpace(ticket.PaymentMethod)
+	if label == "" {
+		label = strings.TrimSpace(ticket.PaymentType)
+	}
 	switch label {
 	case "bca_va":
 		label = "Virtual Account BCA"
@@ -159,6 +169,12 @@ func paymentSummary(ticket TicketEmail) string {
 		label = "QRIS"
 	case "gopay":
 		label = "GoPay"
+	case "bank_transfer":
+		label = "Transfer Bank"
+	case "echannel":
+		label = "Mandiri Bill Payment"
+	case "other_qris":
+		label = "QRIS"
 	}
 	if label == "" {
 		return "-"

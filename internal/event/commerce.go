@@ -700,7 +700,7 @@ func (r *Repository) ApplyNotification(ctx context.Context, n midtransNotificati
 func (r *Repository) TicketEmailForOrder(ctx context.Context, orderID string) (TicketEmail, error) {
 	var ticket TicketEmail
 	err := r.db.WithContext(ctx).Raw(`SELECT o.buyer_email AS "to",o.event_title,o.ticket_name,o.quantity,o.unit_price,
-		o.gross_amount AS total,o.payment_method,o.va_number,e.starts_at AS event_starts_at,e.venue_name,e.venue_address
+		o.gross_amount AS total,o.payment_method,o.payment_type,o.va_number,e.starts_at AS event_starts_at,e.venue_name,e.venue_address
 		FROM event_ticket_orders o JOIN events e ON e.id=o.event_id WHERE o.id=?::uuid`, orderID).Scan(&ticket).Error
 	if err != nil {
 		return TicketEmail{}, err
@@ -782,7 +782,7 @@ func (s *Service) SyncTicketOrder(ctx context.Context, gateway *Midtrans, eventI
 		return nil, err
 	}
 	if paid {
-		s.sendTicketEmail(ctx, orderID)
+		s.queueTicketEmail(ctx, orderID)
 	}
 	return s.repo.GetTicketOrder(ctx, eventID, orderID, userID)
 }
@@ -801,16 +801,33 @@ func (s *Service) ApplyPaymentNotification(ctx context.Context, gateway *Midtran
 		return err
 	}
 	if paid {
-		s.sendTicketEmail(ctx, n.OrderID)
+		s.queueTicketEmail(ctx, n.OrderID)
 	}
 	return nil
+}
+
+// queueTicketEmail schedules the e-ticket email without blocking the webhook or
+// the checkout sync on Resend. The delivery runs on a detached context so an
+// already-finished request cannot cancel it.
+func (s *Service) queueTicketEmail(ctx context.Context, orderID string) {
+	if s.mailer == nil || !s.mailer.Enabled() {
+		return
+	}
+	detached := context.WithoutCancel(ctx)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("ticket email worker panicked", "order_id", orderID, "panic", recovered)
+			}
+		}()
+		s.sendTicketEmail(detached, orderID)
+	}()
 }
 
 // sendTicketEmail delivers the e-ticket after a successful payment. Delivery
 // problems are logged and never fail the payment flow.
 func (s *Service) sendTicketEmail(ctx context.Context, orderID string) {
 	if s.mailer == nil || !s.mailer.Enabled() {
-		slog.Debug("ticket email delivery is disabled", "order_id", orderID)
 		return
 	}
 	ticket, err := s.repo.TicketEmailForOrder(ctx, orderID)
