@@ -54,9 +54,10 @@ type CreateTicketTypeRequest struct {
 }
 
 type CreateTicketOrderRequest struct {
-	TicketTypeID  string `json:"ticket_type_id" validate:"required,uuid"`
-	Quantity      int    `json:"quantity" validate:"required,gte=1,lte=10"`
-	PaymentMethod string `json:"payment_method" validate:"omitempty,oneof=bca_va bni_va bri_va permata_va mandiri_va qris gopay"`
+	TicketTypeID  string           `json:"ticket_type_id" validate:"required,uuid"`
+	Quantity      int              `json:"quantity" validate:"required,gte=1,lte=10"`
+	PaymentMethod string           `json:"payment_method" validate:"omitempty,oneof=bca_va bni_va bri_va permata_va mandiri_va qris gopay"`
+	Attendees     []TicketAttendee `json:"attendees" validate:"required,min=1,max=10,dive"`
 }
 
 type TicketOrder struct {
@@ -488,7 +489,7 @@ func (r *Repository) ListTicketTypes(ctx context.Context, eventID string, includ
 	return rows, err
 }
 
-func (r *Repository) CreateTicketOrder(ctx context.Context, userID, buyerEmail, requestKey, eventID, ticketTypeID string, quantity int) (*TicketOrder, error) {
+func (r *Repository) CreateTicketOrder(ctx context.Context, userID, buyerEmail, requestKey, eventID, ticketTypeID string, quantity int, attendees []TicketAttendee) (*TicketOrder, error) {
 	var order TicketOrder
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var ticket struct {
@@ -576,6 +577,12 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, buyerEmail, 
 				FROM event_ticket_orders WHERE id=?::uuid`, prior.ID).Scan(&order).Error; err != nil {
 				return err
 			}
+			if err := tx.Exec(`DELETE FROM event_tickets WHERE order_id=?::uuid`, prior.ID).Error; err != nil {
+				return err
+			}
+			if err := insertTickets(tx, prior.ID, ticket.EventID, ticketTypeID, attendees, "checkout"); err != nil {
+				return err
+			}
 			order.InvoiceNumber = makeInvoiceNumber(order.ID)
 			return nil
 		}
@@ -585,6 +592,9 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, buyerEmail, 
 			event_title,ticket_name,quantity,unit_price,gross_amount,btrim(currency) AS currency,status,payment_method,payment_type,
 			va_number,bill_key,biller_code,qr_url,deeplink_url,expires_at,snap_token,created_at,updated_at`,
 			id, requestKey, ticket.EventID, ticketTypeID, userID, strings.TrimSpace(buyerEmail), ticket.EventTitle, ticket.Name, quantity, ticket.Price, amount, ticket.Currency).Scan(&order).Error; err != nil {
+			return err
+		}
+		if err := insertTickets(tx, order.ID, ticket.EventID, ticketTypeID, attendees, "checkout"); err != nil {
 			return err
 		}
 		order.InvoiceNumber = makeInvoiceNumber(order.ID)
@@ -696,23 +706,6 @@ func (r *Repository) ApplyNotification(ctx context.Context, n midtransNotificati
 	return paid, nil
 }
 
-// TicketEmailForOrder loads the buyer email and event details for a paid order.
-func (r *Repository) TicketEmailForOrder(ctx context.Context, orderID string) (TicketEmail, error) {
-	var ticket TicketEmail
-	err := r.db.WithContext(ctx).Raw(`SELECT o.buyer_email AS "to",o.event_title,o.ticket_name,o.quantity,o.unit_price,
-		o.gross_amount AS total,o.payment_method,o.payment_type,o.va_number,e.starts_at AS event_starts_at,e.venue_name,e.venue_address
-		FROM event_ticket_orders o JOIN events e ON e.id=o.event_id WHERE o.id=?::uuid`, orderID).Scan(&ticket).Error
-	if err != nil {
-		return TicketEmail{}, err
-	}
-	if ticket.EventTitle == "" {
-		return TicketEmail{}, ErrOrderNotFound
-	}
-	ticket.InvoiceNumber = makeInvoiceNumber(orderID)
-	ticket.To = strings.TrimSpace(ticket.To)
-	return ticket, nil
-}
-
 func (s *Service) CreateTicketType(ctx context.Context, eventID string, req CreateTicketTypeRequest) (*TicketType, error) {
 	return s.repo.CreateTicketType(ctx, eventID, req)
 }
@@ -722,7 +715,14 @@ func (s *Service) ListTicketTypes(ctx context.Context, eventID string, includeIn
 }
 
 func (s *Service) CreateTicketOrder(ctx context.Context, principalUserID, buyerEmail, requestKey, eventID string, req CreateTicketOrderRequest, gateway *Midtrans) (*TicketOrder, error) {
-	order, err := s.repo.CreateTicketOrder(ctx, principalUserID, buyerEmail, requestKey, eventID, req.TicketTypeID, req.Quantity)
+	attendees, err := normalizeAttendees(req.Attendees)
+	if err != nil {
+		return nil, err
+	}
+	if len(attendees) != req.Quantity {
+		return nil, fmt.Errorf("%w: got %d attendees for %d tickets", ErrAttendeeCount, len(attendees), req.Quantity)
+	}
+	order, err := s.repo.CreateTicketOrder(ctx, principalUserID, buyerEmail, requestKey, eventID, req.TicketTypeID, req.Quantity, attendees)
 	if err != nil {
 		return nil, err
 	}
@@ -830,22 +830,30 @@ func (s *Service) sendTicketEmail(ctx context.Context, orderID string) {
 	if s.mailer == nil || !s.mailer.Enabled() {
 		return
 	}
-	ticket, err := s.repo.TicketEmailForOrder(ctx, orderID)
+	emails, err := s.repo.TicketEmails(ctx, orderID)
 	if err != nil {
 		slog.Error("load ticket email details", "order_id", orderID, "error", err)
 		return
 	}
-	if ticket.To == "" {
-		slog.Warn("ticket email skipped: order has no buyer email", "order_id", orderID)
+	if len(emails) == 0 {
+		slog.Warn("ticket email skipped: no attendee email", "order_id", orderID)
 		return
 	}
-	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer cancel()
-	if err := s.mailer.SendTicket(sendCtx, ticket); err != nil {
-		slog.Error("send ticket email", "order_id", orderID, "error", err)
-		return
+	for _, data := range emails {
+		mail, err := s.buildTicketEmail(data)
+		if err != nil {
+			slog.Error("render ticket email", "order_id", orderID, "to", data.To, "error", err)
+			continue
+		}
+		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		err = s.mailer.SendTicket(sendCtx, mail)
+		cancel()
+		if err != nil {
+			slog.Error("send ticket email", "order_id", orderID, "to", data.To, "error", err)
+			continue
+		}
+		slog.Info("ticket email sent", "order_id", orderID, "to", data.To, "tickets", len(mail.Tickets), "invoice", mail.InvoiceNumber)
 	}
-	slog.Info("ticket email sent", "order_id", orderID, "invoice", ticket.InvoiceNumber)
 }
 
 var _ = subtle.ConstantTimeCompare
