@@ -48,7 +48,7 @@ RBAC seeds remain explicit; GORM repos map rows to domain structs and never run
 ## Quick start (Docker)
 
 ```bash
-cd backend-service
+cd fayrly-microservice
 make setup        # creates .env from .env.example
 make up           # builds five images and starts postgres + services
 make smoke        # end-to-end checks against http://localhost:8080
@@ -111,7 +111,7 @@ All configuration is environment based.
 | `USER_SERVICE_URL` | `http://localhost:8082` | gateway, auth |
 | `EVENT_SERVICE_URL` | `http://localhost:8083` | gateway |
 | `REPORT_SERVICE_URL` | `http://localhost:8084` | gateway |
-| `CORS_ALLOWED_ORIGINS` | empty (same-origin only) | gateway |
+| `CORS_ALLOWED_ORIGINS` | empty (same-origin only); `.env.example` allows `:3000`, `:4200`, `:4300` | gateway |
 | `RATE_LIMIT_RPS` / `RATE_LIMIT_BURST` | `20` / `40` (`50`/`100` in compose) | gateway |
 | `FIREBASE_PROJECT_ID` | empty (Firebase login disabled) | auth |
 | `MIDTRANS_SERVER_KEY` | empty (checkout disabled) | event |
@@ -191,7 +191,7 @@ from draft/published/ongoing. Completed and cancelled events are read-only.
 Money fields (`price_min`, `price_max`, `donation_target`, `donation_raised`) are
 integers in the smallest currency unit, avoiding floating-point drift.
 
-List filters: `q`, `type`, `city`, `status` (comma-separated), `from`, `to`,
+List filters: `q`, `type`, `city`, `status` (one status value), `from`, `to`,
 `page`, `page_size`. User lists accept `q`, `status`, `role`; report lists accept
 `q`, `type`, `status`, `event_id`, `mine=true`.
 
@@ -229,6 +229,9 @@ for Mandiri (`echannel`), `qr_url` for QRIS/GoPay, `deeplink_url` for GoPay, plu
 `expires_at`. This keeps the payment page on the Fayrly domain. Without a method,
 the response includes `snap_token` and `redirect_url` for the Midtrans-hosted Snap
 page instead.
+
+Every order response carries `invoice_number` (`FAY-` plus the first 8 hex
+characters of the order ID) for receipts and support.
 
 Fetch one order with `GET /api/v1/events/{event_id}/orders/{order_id}`. While an
 order is pending, `POST /api/v1/events/{event_id}/orders/{order_id}/sync` polls
