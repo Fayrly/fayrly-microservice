@@ -116,8 +116,9 @@ All configuration is environment based.
 | `FIREBASE_PROJECT_ID` | empty (Firebase login disabled) | auth |
 | `MIDTRANS_SERVER_KEY` | empty (checkout disabled) | event |
 | `MIDTRANS_ENVIRONMENT` | `sandbox` (`production` for live payments) | event |
-| `MAIL_MODE` | `auto` (`log` prints emails to the service log) | auth |
+| `MAIL_MODE` | `auto` (`log` prints emails to the service log) | auth, event |
 | `RESEND_API_KEY` / `MAIL_FROM` | empty | auth (password reset email) |
+| `TICKET_MAIL_FROM` | `Fayrly <tickets@fayrly.my.id>` | event (e-ticket email after a paid order) |
 | `BOOTSTRAP_ADMIN_EMAIL` / `_PASSWORD` / `_NAME` | empty | auth |
 
 Generate production secrets with `openssl rand -base64 48`.
@@ -245,6 +246,12 @@ dashboard. The webhook `signature_key` is verified as
 or reserved inventory is changed. Keep `MIDTRANS_SERVER_KEY` only in the event
 service environment; checkout is unavailable when it is absent. Core API charges
 require Core API access to be enabled for the Midtrans account.
+
+When an order first transitions to `paid` (webhook or `sync`), the event service
+emails the buyer an e-ticket from `TICKET_MAIL_FROM`. Delivery uses Resend when
+`RESEND_API_KEY` is set; otherwise it is skipped, and a delivery failure is
+logged without changing the order status. `MAIL_MODE=log` prints the email
+instead of sending it.
 
 For local testing, set `MIDTRANS_SERVER_KEY` to the Sandbox server key and leave
 `MIDTRANS_ENVIRONMENT=sandbox`. Use `MIDTRANS_ENVIRONMENT=production` only with

@@ -90,6 +90,9 @@ services:
       EVENT_DATABASE_URL: postgres://${POSTGRES_USER:-fayrly}:${POSTGRES_PASSWORD:-fayrly}@postgres:5432/fayrly_event?sslmode=disable
       MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY:-}
       MIDTRANS_ENVIRONMENT: ${MIDTRANS_ENVIRONMENT:-sandbox}
+      MAIL_MODE: ${MAIL_MODE:-auto}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      TICKET_MAIL_FROM: ${TICKET_MAIL_FROM:-Fayrly <tickets@fayrly.my.id>}
     depends_on:
       postgres:
         condition: service_healthy
