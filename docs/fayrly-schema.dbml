@@ -1,0 +1,317 @@
+// Fayrly — skema relasional (4 database PostgreSQL, 15 tabel domain)
+// Sumber: information_schema + pg_constraint DB staging, 8 Des 2026.
+// Paste file ini ke https://dbdiagram.io/d (DBML).
+// Ref bertanda "logis" tidak punya FK fisik di database (lintas service / tanpa constraint).
+
+Project fayrly {
+  database_type: 'PostgreSQL'
+  Note: 'Satu database per service: fayrly_auth, fayrly_user, fayrly_event, fayrly_report. Tidak ada FK lintas database; relasi antar service dicocokkan lewat UUID/email di kode. Kolom *_name/*_title/buyer_email adalah snapshot denormalisasi. Soft delete via deleted_at. Tabel schema_migrations (x4) tidak disertakan.'
+}
+
+Table credentials {
+  id uuid [pk]
+  email text [not null, note: 'Identitas 1:1 dengan users.email (logis)']
+  password_hash text
+  firebase_uid text
+  provider text [not null, default: 'password']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'fayrly_auth — kredensial login (password / Firebase)'
+}
+
+Table password_reset_codes {
+  id uuid [pk]
+  credential_id uuid [not null]
+  code_hash bytea [not null]
+  salt bytea [not null]
+  expires_at timestamptz [not null]
+  consumed_at timestamptz
+  attempts integer [not null, default: 0]
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'fayrly_auth — OTP reset password 6 digit'
+}
+
+Table refresh_tokens {
+  id uuid [pk]
+  user_id uuid [not null, note: 'FK ke credentials.id (bukan users)']
+  family_id uuid [not null]
+  token_hash bytea [not null, unique]
+  user_agent text [not null, default: '']
+  ip text [not null, default: '']
+  expires_at timestamptz [not null]
+  revoked_at timestamptz
+  replaced_by uuid [note: 'Rotasi dalam family yang sama (logis, self-ref)']
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'fayrly_auth — rotating refresh token families'
+}
+
+Table users {
+  id uuid [pk]
+  email text [not null]
+  name text [not null]
+  phone text [not null, default: '']
+  avatar_url text [not null, default: '']
+  status text [not null, default: 'active', note: 'active | inactive | suspended']
+  last_seen_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [note: 'soft delete']
+
+  Note: 'fayrly_user — profil pengguna'
+}
+
+Table roles {
+  id uuid [pk]
+  key text [not null, unique]
+  name text [not null]
+  description text [not null, default: '']
+  is_system boolean [not null, default: false]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'fayrly_user — RBAC'
+}
+
+Table permissions {
+  id uuid [pk]
+  key text [not null, unique, note: 'mis. event:read, report:write']
+  resource text [not null]
+  action text [not null]
+  description text [not null, default: '']
+
+  Note: 'fayrly_user — RBAC'
+}
+
+Table user_roles {
+  user_id uuid [pk]
+  role_id uuid [pk]
+  assigned_by uuid [note: 'users.id (logis, tanpa FK)']
+  assigned_at timestamptz [not null, default: `now()`]
+
+  Note: 'fayrly_user — junction users <-> roles'
+}
+
+Table role_permissions {
+  role_id uuid [pk]
+  permission_id uuid [pk]
+
+  Note: 'fayrly_user — junction roles <-> permissions'
+}
+
+Table events {
+  id uuid [pk]
+  slug text [not null, unique]
+  title text [not null]
+  description text [not null, default: '']
+  type text [not null, note: 'concert | charity | community']
+  status text [not null, default: 'draft', note: 'draft | published | ongoing | completed | cancelled']
+  venue_name text [not null, default: '']
+  venue_address text [not null, default: '']
+  city text [not null, default: '']
+  country text [not null, default: 'ID']
+  starts_at timestamptz [not null]
+  ends_at timestamptz
+  capacity integer [not null, default: 0]
+  price_min bigint [not null, default: 0]
+  price_max bigint [not null, default: 0]
+  currency char(3) [not null, default: 'IDR']
+  cover_image_url text [not null, default: '']
+  organizer_name text [not null, default: '']
+  contact_email text [not null, default: '']
+  contact_phone text [not null, default: '']
+  tags text[] [not null, default: '{}']
+  beneficiary text [not null, default: '', note: 'event amal']
+  donation_target bigint [not null, default: 0]
+  donation_raised bigint [not null, default: 0]
+  created_by uuid [not null, note: 'users.id (logis)']
+  created_by_name text [not null, default: '', note: 'snapshot']
+  updated_by uuid [note: 'users.id (logis)']
+  published_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [note: 'soft delete']
+
+  Note: 'fayrly_event'
+}
+
+Table event_going {
+  event_id uuid [pk]
+  user_id uuid [pk, note: 'users.id (logis)']
+  display_name text [not null, default: '']
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'fayrly_event — pernyataan hadir/interested'
+}
+
+Table event_reviews {
+  id uuid [pk]
+  event_id uuid [not null]
+  user_id uuid [not null, note: 'users.id (logis)']
+  user_name text [not null, default: '', note: 'snapshot']
+  rating smallint [not null]
+  body text [not null]
+  photo_url text [not null, default: '']
+  helpful_count integer [not null, default: 0]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [note: 'soft delete']
+
+  indexes {
+    (event_id, user_id) [unique, note: 'satu ulasan per user per event']
+  }
+
+  Note: 'fayrly_event'
+}
+
+Table event_ticket_types {
+  id uuid [pk]
+  event_id uuid [not null]
+  name text [not null]
+  description text [not null, default: '']
+  price bigint [not null]
+  capacity integer [not null]
+  sold integer [not null, default: 0]
+  reserved integer [not null, default: 0]
+  active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (event_id, name) [unique]
+  }
+
+  Note: 'fayrly_event — tipe tiket per event'
+}
+
+Table event_ticket_orders {
+  id uuid [pk]
+  request_key text [not null, note: 'Idempotency-Key checkout']
+  event_id uuid [not null]
+  ticket_type_id uuid [not null]
+  user_id uuid [not null, note: 'users.id (logis) — pembeli']
+  event_title text [not null, note: 'snapshot']
+  ticket_name text [not null, note: 'snapshot']
+  quantity integer [not null]
+  unit_price bigint [not null]
+  gross_amount bigint [not null]
+  currency char(3) [not null]
+  status text [not null, default: 'pending', note: 'pending | paid | expired | cancelled | failed']
+  midtrans_transaction_id text [not null, default: '']
+  payment_type text [not null, default: '']
+  snap_token text [not null, default: '']
+  redirect_url text [not null, default: '']
+  expires_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  payment_method text [not null, default: '', note: 'bca_va | bni_va | bri_va | permata_va | mandiri_va | qris | gopay']
+  va_number text [not null, default: '']
+  qr_url text [not null, default: '']
+  deeplink_url text [not null, default: '']
+  bill_key text [not null, default: '']
+  biller_code text [not null, default: '']
+  buyer_email text [not null, default: '', note: 'snapshot email pembeli']
+
+  Note: 'fayrly_event — order checkout Midtrans'
+}
+
+Table event_tickets {
+  id uuid [pk]
+  order_id uuid [not null]
+  event_id uuid [not null]
+  ticket_type_id uuid [not null]
+  token text [not null, unique, note: 'token QR e-tiket / URL t/:token']
+  attendee_name text [not null, default: '']
+  attendee_email text [not null, default: '']
+  attendee_phone text [not null, default: '']
+  source text [not null, default: 'checkout']
+  checked_in_at timestamptz [note: 'belum dipakai — menunggu endpoint check-in']
+  checked_in_by text [note: 'belum dipakai — menunggu app staff']
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'fayrly_event — satu baris per attendee (QR)'
+}
+
+Table reports {
+  id uuid [pk]
+  title text [not null]
+  type text [not null]
+  event_id uuid [note: 'events.id (logis, lintas DB)']
+  event_title text [not null, default: '', note: 'snapshot']
+  period_start date
+  period_end date
+  summary text [not null, default: '']
+  metrics jsonb [not null, default: '{}']
+  status text [not null, default: 'draft', note: 'draft | submitted | approved | rejected']
+  created_by uuid [not null, note: 'users.id (logis)']
+  created_by_name text [not null, default: '', note: 'snapshot']
+  submitted_at timestamptz
+  reviewed_by uuid [note: 'users.id (logis)']
+  reviewed_by_name text [not null, default: '', note: 'snapshot']
+  reviewed_at timestamptz
+  review_notes text [not null, default: '']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [note: 'soft delete']
+
+  Note: 'fayrly_report — laporan penyelenggara'
+}
+
+// ---- FK fisik (dalam satu database) ----
+Ref: password_reset_codes.credential_id > credentials.id
+Ref: refresh_tokens.user_id > credentials.id
+Ref: user_roles.user_id > users.id
+Ref: user_roles.role_id > roles.id
+Ref: role_permissions.role_id > roles.id
+Ref: role_permissions.permission_id > permissions.id
+Ref: event_going.event_id > events.id
+Ref: event_reviews.event_id > events.id
+Ref: event_ticket_types.event_id > events.id
+Ref: event_ticket_orders.event_id > events.id
+Ref: event_ticket_orders.ticket_type_id > event_ticket_types.id
+Ref: event_tickets.order_id > event_ticket_orders.id
+Ref: event_tickets.event_id > events.id
+Ref: event_tickets.ticket_type_id > event_ticket_types.id
+
+// ---- Relasi logis (tanpa FK fisik; lintas database / self-ref) ----
+// identitas 1:1, dicocokkan lewat email
+Ref: credentials.email - users.email
+Ref: events.created_by > users.id
+Ref: events.updated_by > users.id
+Ref: user_roles.assigned_by > users.id
+Ref: event_going.user_id > users.id
+Ref: event_reviews.user_id > users.id
+Ref: event_ticket_orders.user_id > users.id
+Ref: refresh_tokens.replaced_by > refresh_tokens.id
+Ref: reports.event_id > events.id
+Ref: reports.created_by > users.id
+Ref: reports.reviewed_by > users.id
+
+TableGroup auth {
+  credentials
+  password_reset_codes
+  refresh_tokens
+}
+
+TableGroup user {
+  users
+  roles
+  permissions
+  user_roles
+  role_permissions
+}
+
+TableGroup event {
+  events
+  event_going
+  event_reviews
+  event_ticket_types
+  event_ticket_orders
+  event_tickets
+}
+
+TableGroup report {
+  reports
+}
