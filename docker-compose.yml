@@ -93,6 +93,7 @@ services:
       MAIL_MODE: ${MAIL_MODE:-auto}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       TICKET_MAIL_FROM: ${TICKET_MAIL_FROM:-Fayrly <tickets@fayrly.my.id>}
+      TICKET_VERIFY_BASE_URL: ${TICKET_VERIFY_BASE_URL:-https://fayrly.my.id}
     depends_on:
       postgres:
         condition: service_healthy

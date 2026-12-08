@@ -110,6 +110,7 @@ services:
       MAIL_MODE: auto
       RESEND_API_KEY: ${STAGING_RESEND_API_KEY:-}
       TICKET_MAIL_FROM: ${STAGING_TICKET_MAIL_FROM:-Fayrly <tickets@fayrly.my.id>}
+      TICKET_VERIFY_BASE_URL: ${STAGING_TICKET_VERIFY_BASE_URL:-https://fayrly.my.id}
     depends_on:
       postgres:
         condition: service_healthy

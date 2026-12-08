@@ -119,6 +119,7 @@ All configuration is environment based.
 | `MAIL_MODE` | `auto` (`log` prints emails to the service log) | auth, event |
 | `RESEND_API_KEY` / `MAIL_FROM` | empty | auth (password reset email) |
 | `TICKET_MAIL_FROM` | `Fayrly <tickets@fayrly.my.id>` | event (e-ticket email after a paid order) |
+| `TICKET_VERIFY_BASE_URL` | `https://fayrly.my.id` | event (public base URL encoded in each ticket QR code) |
 | `BOOTSTRAP_ADMIN_EMAIL` / `_PASSWORD` / `_NAME` | empty | auth |
 
 Generate production secrets with `openssl rand -base64 48`.
@@ -219,8 +220,18 @@ Authorization: Bearer <access-token>
 Idempotency-Key: <unique-key>
 Content-Type: application/json
 
-{"ticket_type_id":"<ticket-type-uuid>","quantity":2,"payment_method":"bca_va"}
+{"ticket_type_id":"<ticket-type-uuid>","quantity":2,"payment_method":"bca_va",
+ "attendees":[
+   {"name":"Rani Putri","email":"rani@example.com","phone":"+628123456789"},
+   {"name":"Budi Santoso","email":"budi@example.com","phone":"081298765432"}
+ ]}
 ```
+
+`attendees` is required and must contain exactly `quantity` entries: `name`,
+`email` and `phone` (8–15 digits; `+`, spaces, dashes and parentheses are
+stripped before validation). Every attendee is bound to one ticket unit at
+checkout, so a ticket keeps that person's name and cannot be renamed or handed
+to someone else later.
 
 `payment_method` is optional and accepts `bca_va`, `bni_va`, `bri_va`,
 `permata_va`, `mandiri_va`, `qris` or `gopay`. With a method, the event service
@@ -248,10 +259,36 @@ service environment; checkout is unavailable when it is absent. Core API charges
 require Core API access to be enabled for the Midtrans account.
 
 When an order first transitions to `paid` (webhook or `sync`), the event service
-emails the buyer an e-ticket from `TICKET_MAIL_FROM`. Delivery uses Resend when
+emails each attendee from `TICKET_MAIL_FROM`, one message per attendee email
+address containing only the tickets held by that address. Every ticket renders
+its QR code inline (Resend `attachments` with `content_id`) and the QR encodes
+`{TICKET_VERIFY_BASE_URL}/t/<token>`, so a stock phone camera is enough to scan
+it. The email repeats the event, schedule, venue, ticket type and attendee name;
+prices and payment details stay in the invoice. Delivery uses Resend when
 `RESEND_API_KEY` is set; otherwise it is skipped, and a delivery failure is
 logged without changing the order status. `MAIL_MODE=log` prints the email
 instead of sending it.
+
+### Ticket verification (`/api/v1/tickets`)
+
+| Method | Path | Auth |
+| --- | --- | --- |
+| GET | `/{token}` | public |
+
+Scanning a QR opens `https://fayrly.my.id/t/<token>`, a public page that calls
+this endpoint and renders a read-only status card. The response is
+`{"data":{...}}` with `status` (`valid` while the order is paid, `checked_in`
+once `checked_in_at` is set, otherwise `invalid`), `event_title`,
+`event_starts_at`, `venue_name`, `venue_address`, `ticket_name`,
+`attendee_name`, `invoice_number` and `checked_in_at`. Attendee email, phone,
+prices and payment details are never exposed, and the response is `no-store`.
+Unknown tokens return `404`.
+
+Tickets live in `event_tickets`, one row per unit, with a 64-character random
+token created in the same transaction as the order. Migration `0007` also
+backfills one ticket per unit for orders that were already `paid`, naming the
+holder after the buyer email prefix. Backfilled orders get their QR codes
+without a second email: nothing is re-sent to buyers who already received one.
 
 For local testing, set `MIDTRANS_SERVER_KEY` to the Sandbox server key and leave
 `MIDTRANS_ENVIRONMENT=sandbox`. Use `MIDTRANS_ENVIRONMENT=production` only with
