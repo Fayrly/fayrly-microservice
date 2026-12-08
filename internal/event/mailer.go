@@ -3,6 +3,7 @@ package event
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,15 @@ import (
 	"strings"
 	"time"
 )
+
+// brandLogoPNG is the rasterised wordmark inlined into the email header, so the
+// logo shows up even in clients that block remote images or do not render SVG.
+//
+//go:embed assets/brand-logo.png
+var brandLogoPNG []byte
+
+// ticketLogoContentID is the CID the header image points at.
+const ticketLogoContentID = "brand-logo"
 
 // TicketEmailItem is one attendee's ticket inside a ticket email.
 type TicketEmailItem struct {
@@ -156,7 +166,14 @@ func (m *resendTicketMailer) SendTicket(ctx context.Context, ticket TicketEmail)
 
 // resendAttachments inlines each QR image so it renders inside the email body.
 func resendAttachments(ticket TicketEmail) []resendAttachment {
-	attachments := make([]resendAttachment, 0, len(ticket.Tickets))
+	attachments := make([]resendAttachment, 0, len(ticket.Tickets)+1)
+	if len(brandLogoPNG) > 0 {
+		attachments = append(attachments, resendAttachment{
+			Content:   base64.StdEncoding.EncodeToString(brandLogoPNG),
+			Filename:  "fayrly-logo.png",
+			ContentID: ticketLogoContentID,
+		})
+	}
 	for i, item := range ticket.Tickets {
 		if len(item.QRPNG) == 0 {
 			continue
@@ -334,7 +351,7 @@ func ticketEmailHTML(ticket TicketEmail) string {
           <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;max-width:560px;">
             <tr>
               <td style="padding:0 6px 18px;">
-                <span style="font-family:Arial,Helvetica,sans-serif;font-size:26px;font-weight:700;letter-spacing:-0.6px;color:#12362d;">fayrly</span>
+                <img src="cid:brand-logo" alt="Fayrly" width="140" height="51" style="display:block;width:140px;height:auto;border:0;outline:none;text-decoration:none;" />
               </td>
             </tr>
             <tr>

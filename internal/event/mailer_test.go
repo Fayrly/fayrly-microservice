@@ -118,6 +118,7 @@ func TestTicketEmailHTMLRendersInlineQRAndEscapes(t *testing.T) {
 		"11 Desember 2026, 10:45 WIB",
 		"Tiket 1 dari 2",
 		"Tiket 2 dari 2",
+		`src="cid:brand-logo"`,
 		`src="cid:ticket-qr-1"`,
 		`src="cid:ticket-qr-2"`,
 		`href="https://fayrly.my.id/t/aaa111"`,
@@ -197,15 +198,24 @@ func TestResendMailerPostsInlineQR(t *testing.T) {
 	if !strings.Contains(got.Subject, "FAY-57c57ebd") || got.HTML == "" || got.Text == "" {
 		t.Fatalf("payload email tidak lengkap: %+v", got)
 	}
-	if len(got.Attachments) != 2 {
-		t.Fatalf("attachments = %d, want 2", len(got.Attachments))
+	if len(got.Attachments) != 3 {
+		t.Fatalf("attachments = %d, want 3 (logo + 2 QR)", len(got.Attachments))
 	}
-	if got.Attachments[0].ContentID != "ticket-qr-1" || got.Attachments[1].ContentID != "ticket-qr-2" {
+	if got.Attachments[0].ContentID != "brand-logo" || got.Attachments[0].Filename != "fayrly-logo.png" {
+		t.Fatalf("attachment logo salah: %+v", got.Attachments[0])
+	}
+	if len(got.Attachments[0].Content) == 0 {
+		t.Fatal("logo base64 kosong")
+	}
+	if got.Attachments[1].ContentID != "ticket-qr-1" || got.Attachments[2].ContentID != "ticket-qr-2" {
 		t.Fatalf("content_id salah: %+v", got.Attachments)
 	}
 	want := base64.StdEncoding.EncodeToString(ticket.Tickets[1].QRPNG)
-	if got.Attachments[1].Content != want {
+	if got.Attachments[2].Content != want {
 		t.Fatalf("QR base64 tidak cocok")
+	}
+	if !strings.HasPrefix(string(brandLogoPNG), "\x89PNG") {
+		t.Fatal("aset logo bukan PNG yang valid")
 	}
 }
 
