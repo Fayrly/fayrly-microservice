@@ -32,12 +32,17 @@ var allowedTransitions = map[string]map[string]bool{
 }
 
 type Service struct {
-	repo   *Repository
-	mailer TicketMailer
+	repo          *Repository
+	mailer        TicketMailer
+	verifyBaseURL string
 }
 
-func NewService(repo *Repository, mailer TicketMailer) *Service {
-	return &Service{repo: repo, mailer: mailer}
+func NewService(repo *Repository, mailer TicketMailer, verifyBaseURL string) *Service {
+	base := strings.TrimRight(strings.TrimSpace(verifyBaseURL), "/")
+	if base == "" {
+		base = defaultTicketVerifyBaseURL
+	}
+	return &Service{repo: repo, mailer: mailer, verifyBaseURL: base}
 }
 
 func (s *Service) List(ctx context.Context, principal *authn.Principal, filter Filter, page httpx.Page) ([]*Event, int, error) {

@@ -6,18 +6,20 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	qrcode "github.com/skip2/go-qrcode"
 	"gorm.io/gorm"
 )
 
 var (
-	ErrTicketNotFound = errors.New("ticket not found")
-	ErrAttendeeCount  = errors.New("attendee count must match ticket quantity")
-	ErrAttendeeDetail = errors.New("attendee data is incomplete")
+	ErrTicketTokenNotFound = errors.New("ticket not found")
+	ErrAttendeeCount       = errors.New("attendee count must match ticket quantity")
+	ErrAttendeeDetail      = errors.New("attendee data is incomplete")
 )
 
 var phonePattern = regexp.MustCompile(`^\+?[0-9]{8,15}$`)
@@ -26,6 +28,8 @@ const (
 	ticketStatusValid     = "valid"
 	ticketStatusCheckedIn = "checked_in"
 	ticketStatusInvalid   = "invalid"
+
+	defaultTicketVerifyBaseURL = "https://fayrly.my.id"
 )
 
 // TicketAttendee is the buyer-supplied identity of one ticket holder.
@@ -147,7 +151,7 @@ func (r *Repository) VerifyTicket(ctx context.Context, token string) (*TicketVer
 		return nil, err
 	}
 	if row.Token == "" {
-		return nil, ErrTicketNotFound
+		return nil, ErrTicketTokenNotFound
 	}
 	status := ticketStatusInvalid
 	switch {
@@ -232,10 +236,45 @@ func (r *Repository) TicketEmails(ctx context.Context, orderID string) ([]ticket
 	return emails, nil
 }
 
+// buildTicketEmail renders an attendee's tickets, including a scannable QR per
+// ticket that points at the public verification page.
+func (s *Service) buildTicketEmail(data ticketEmailData) (TicketEmail, error) {
+	mail := TicketEmail{
+		To:            data.To,
+		EventTitle:    data.EventTitle,
+		InvoiceNumber: data.InvoiceNumber,
+		TicketName:    data.TicketName,
+		EventStartsAt: data.EventStartsAt,
+		VenueName:     data.VenueName,
+		VenueAddress:  data.VenueAddress,
+	}
+	for _, ticket := range data.Tickets {
+		verifyURL := s.ticketVerifyURL(ticket.Token)
+		png, err := qrcode.Encode(verifyURL, qrcode.Medium, 360)
+		if err != nil {
+			return TicketEmail{}, fmt.Errorf("encode ticket qr: %w", err)
+		}
+		mail.Tickets = append(mail.Tickets, TicketEmailItem{
+			AttendeeName: ticket.AttendeeName,
+			VerifyURL:    verifyURL,
+			QRPNG:        png,
+		})
+	}
+	return mail, nil
+}
+
+func (s *Service) ticketVerifyURL(token string) string {
+	base := s.verifyBaseURL
+	if base == "" {
+		base = defaultTicketVerifyBaseURL
+	}
+	return strings.TrimRight(base, "/") + "/t/" + url.PathEscape(token)
+}
+
 func (s *Service) VerifyTicket(ctx context.Context, token string) (*TicketVerification, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return nil, ErrTicketNotFound
+		return nil, ErrTicketTokenNotFound
 	}
 	return s.repo.VerifyTicket(ctx, token)
 }

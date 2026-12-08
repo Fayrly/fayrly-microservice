@@ -65,7 +65,7 @@ func run(logger *slog.Logger) error {
 		From:         config.String("TICKET_MAIL_FROM", "Fayrly <tickets@fayrly.my.id>"),
 		Logger:       logger,
 	})
-	service := event.NewService(repo, mailer)
+	service := event.NewService(repo, mailer, config.String("TICKET_VERIFY_BASE_URL", "https://fayrly.my.id"))
 	handler := event.NewHandler(service)
 	serverKey := config.String("MIDTRANS_SERVER_KEY", "")
 	if serverKey != "" {

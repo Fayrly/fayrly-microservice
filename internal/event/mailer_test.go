@@ -3,6 +3,7 @@ package event
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -14,58 +15,25 @@ import (
 
 func sampleTicket() TicketEmail {
 	return TicketEmail{
-		To:            "buyer@fayrly.test",
+		To:            "budi@fayrly.test",
 		EventTitle:    "Midtrans Sandbox Test Night",
 		InvoiceNumber: "FAY-57c57ebd",
 		TicketName:    "CAT 2",
-		Quantity:      2,
-		UnitPrice:     150000,
-		Total:         300000,
-		Currency:      "IDR",
-		PaymentMethod: "bca_va",
-		VANumber:      "19779998072785999313997",
 		EventStartsAt: time.Date(2026, 12, 11, 3, 45, 0, 0, time.UTC),
 		VenueName:     "Fayrly Test Arena",
 		VenueAddress:  "Jl. Uji Pembayaran No. 1",
-	}
-}
-
-func TestFormatRupiah(t *testing.T) {
-	cases := map[int64]string{
-		0:          "Rp0",
-		500:        "Rp500",
-		1000:       "Rp1.000",
-		150000:     "Rp150.000",
-		1234567:    "Rp1.234.567",
-		1234567890: "Rp1.234.567.890",
-	}
-	for amount, want := range cases {
-		if got := formatRupiah(amount); got != want {
-			t.Errorf("formatRupiah(%d) = %q, want %q", amount, got, want)
-		}
-	}
-}
-
-func TestPaymentSummary(t *testing.T) {
-	cases := []struct {
-		name  string
-		tiket TicketEmail
-		want  string
-	}{
-		{"core api va with number", TicketEmail{PaymentMethod: "bca_va", VANumber: "12345"}, "Virtual Account BCA 12345"},
-		{"snap falls back to payment type", TicketEmail{PaymentType: "qris"}, "QRIS"},
-		{"other qris", TicketEmail{PaymentType: "other_qris"}, "QRIS"},
-		{"gopay", TicketEmail{PaymentMethod: "gopay"}, "GoPay"},
-		{"mandiri", TicketEmail{PaymentMethod: "mandiri_va"}, "Mandiri Bill Payment"},
-		{"unknown label is kept", TicketEmail{PaymentMethod: "custom"}, "custom"},
-		{"empty", TicketEmail{}, "-"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := paymentSummary(tc.tiket); got != tc.want {
-				t.Fatalf("paymentSummary() = %q, want %q", got, tc.want)
-			}
-		})
+		Tickets: []TicketEmailItem{
+			{
+				AttendeeName: "Budi Santoso",
+				VerifyURL:    "https://fayrly.my.id/t/aaa111",
+				QRPNG:        []byte{0x89, 'P', 'N', 'G', 1},
+			},
+			{
+				AttendeeName: "Sari Dewi",
+				VerifyURL:    "https://fayrly.my.id/t/bbb222",
+				QRPNG:        []byte{0x89, 'P', 'N', 'G', 2},
+			},
+		},
 	}
 }
 
@@ -80,13 +48,18 @@ func TestEventDateLabelUsesWIB(t *testing.T) {
 }
 
 func TestTicketEmailSubject(t *testing.T) {
-	want := "E-tiket Fayrly: Midtrans Sandbox Test Night (FAY-57c57ebd)"
+	want := "E-tiket Fayrly: Midtrans Sandbox Test Night (2 tiket, FAY-57c57ebd)"
 	if got := ticketEmailSubject(sampleTicket()); got != want {
 		t.Fatalf("ticketEmailSubject() = %q, want %q", got, want)
 	}
+	single := sampleTicket()
+	single.Tickets = single.Tickets[:1]
+	if got, want := ticketEmailSubject(single), "E-tiket Fayrly: Midtrans Sandbox Test Night (FAY-57c57ebd)"; got != want {
+		t.Fatalf("ticketEmailSubject(single) = %q, want %q", got, want)
+	}
 }
 
-func TestTicketEmailTextRendersOrderDetails(t *testing.T) {
+func TestTicketEmailTextRendersPerAttendeeQR(t *testing.T) {
 	text := ticketEmailText(sampleTicket())
 	for _, want := range []string{
 		"No. invoice : FAY-57c57ebd",
@@ -94,9 +67,11 @@ func TestTicketEmailTextRendersOrderDetails(t *testing.T) {
 		"Jadwal      : 11 Dec 2026 10:45 WIB",
 		"Lokasi      : Fayrly Test Arena",
 		"Alamat      : Jl. Uji Pembayaran No. 1",
-		"CAT 2 x 2 @ Rp150.000",
-		"Total       : Rp300.000",
-		"Pembayaran  : Virtual Account BCA 19779998072785999313997",
+		"1. CAT 2 — Budi Santoso",
+		"QR tiket: https://fayrly.my.id/t/aaa111",
+		"2. CAT 2 — Sari Dewi",
+		"QR tiket: https://fayrly.my.id/t/bbb222",
+		"tidak bisa dipindah tangan",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text email tidak memuat %q\n%s", want, text)
@@ -114,10 +89,11 @@ func TestTicketEmailTextOmitsEmptyVenue(t *testing.T) {
 	}
 }
 
-func TestTicketEmailHTMLRendersAndEscapes(t *testing.T) {
+func TestTicketEmailHTMLRendersInlineQRAndEscapes(t *testing.T) {
 	ticket := sampleTicket()
 	ticket.EventTitle = `<script>alert("x")</script>`
 	ticket.VenueName = "Arena <Bandung>"
+	ticket.Tickets[0].AttendeeName = "Budi <b>"
 	page := ticketEmailHTML(ticket)
 
 	if strings.Contains(page, "<script>") {
@@ -126,12 +102,11 @@ func TestTicketEmailHTMLRendersAndEscapes(t *testing.T) {
 	for _, want := range []string{
 		"&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;",
 		"Arena &lt;Bandung&gt;",
+		"Budi &lt;b&gt;",
 		"No. invoice FAY-57c57ebd",
 		"11 Dec 2026 10:45 WIB",
-		"CAT 2 × 2",
-		"Rp150.000 / tiket",
-		"Rp300.000",
-		"Virtual Account BCA 19779998072785999313997",
+		`src="cid:ticket-qr-1"`,
+		`src="cid:ticket-qr-2"`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("html email tidak memuat %q", want)
@@ -166,14 +141,14 @@ func TestLogMailerWritesMessage(t *testing.T) {
 		t.Fatalf("SendTicket() error = %v", err)
 	}
 	out := buf.String()
-	for _, want := range []string{"ticket email delivery is in log mode", "buyer@fayrly.test", "FAY-57c57ebd"} {
+	for _, want := range []string{"ticket email delivery is in log mode", "budi@fayrly.test", "FAY-57c57ebd", "tickets=2"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log tidak memuat %q: %s", want, out)
 		}
 	}
 }
 
-func TestResendMailerPostsPayload(t *testing.T) {
+func TestResendMailerPostsInlineQR(t *testing.T) {
 	var got resendTicketPayload
 	var auth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -193,17 +168,28 @@ func TestResendMailerPostsPayload(t *testing.T) {
 	// Point the mailer at the test server instead of api.resend.com.
 	mailer.client.Transport = rewriteTransport{target: server.URL, base: http.DefaultTransport}
 
-	if err := mailer.SendTicket(context.Background(), sampleTicket()); err != nil {
+	ticket := sampleTicket()
+	if err := mailer.SendTicket(context.Background(), ticket); err != nil {
 		t.Fatalf("SendTicket() error = %v", err)
 	}
 	if auth != "Bearer re_test_key" {
 		t.Fatalf("Authorization = %q", auth)
 	}
-	if got.From != "Fayrly <tickets@fayrly.my.id>" || len(got.To) != 1 || got.To[0] != "buyer@fayrly.test" {
+	if got.From != "Fayrly <tickets@fayrly.my.id>" || len(got.To) != 1 || got.To[0] != "budi@fayrly.test" {
 		t.Fatalf("payload pengirim/penerima salah: %+v", got)
 	}
 	if !strings.Contains(got.Subject, "FAY-57c57ebd") || got.HTML == "" || got.Text == "" {
 		t.Fatalf("payload email tidak lengkap: %+v", got)
+	}
+	if len(got.Attachments) != 2 {
+		t.Fatalf("attachments = %d, want 2", len(got.Attachments))
+	}
+	if got.Attachments[0].ContentID != "ticket-qr-1" || got.Attachments[1].ContentID != "ticket-qr-2" {
+		t.Fatalf("content_id salah: %+v", got.Attachments)
+	}
+	want := base64.StdEncoding.EncodeToString(ticket.Tickets[1].QRPNG)
+	if got.Attachments[1].Content != want {
+		t.Fatalf("QR base64 tidak cocok")
 	}
 }
 

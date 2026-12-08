@@ -82,7 +82,7 @@ func New(cfg Config, logger *slog.Logger) (*Gateway, error) {
 	}{
 		{cfg.Auth, []string{"/api/v1/auth"}},
 		{cfg.User, []string{"/api/v1/users", "/api/v1/roles", "/api/v1/permissions", "/api/v1/access-matrix"}},
-		{cfg.Event, []string{"/api/v1/events"}},
+		{cfg.Event, []string{"/api/v1/events", "/api/v1/tickets"}},
 		{cfg.Report, []string{"/api/v1/reports"}},
 	}
 

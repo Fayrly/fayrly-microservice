@@ -3,33 +3,35 @@ package event
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
 
-// TicketEmail is the data rendered into a paid ticket order email.
+// TicketEmailItem is one attendee's ticket inside a ticket email.
+type TicketEmailItem struct {
+	AttendeeName string
+	VerifyURL    string
+	QRPNG        []byte
+}
+
+// TicketEmail is the data rendered into an e-ticket email. One message is sent
+// per attendee email address and carries only the tickets that person holds.
 type TicketEmail struct {
 	To            string
 	EventTitle    string
 	InvoiceNumber string
 	TicketName    string
-	Quantity      int
-	UnitPrice     int64
-	Total         int64
-	Currency      string
-	PaymentMethod string
-	PaymentType   string
-	VANumber      string
 	EventStartsAt time.Time
 	VenueName     string
 	VenueAddress  string
+	Tickets       []TicketEmailItem
 }
 
 // TicketMailer delivers e-ticket email to buyers. Enabled reports whether
@@ -90,6 +92,7 @@ func (m *logTicketMailer) SendTicket(_ context.Context, ticket TicketEmail) erro
 	m.logger.Info("ticket email delivery is in log mode",
 		"to", ticket.To,
 		"subject", ticketEmailSubject(ticket),
+		"tickets", len(ticket.Tickets),
 		"body", ticketEmailText(ticket),
 	)
 	return nil
@@ -103,21 +106,29 @@ type resendTicketMailer struct {
 
 func (m *resendTicketMailer) Enabled() bool { return true }
 
+type resendAttachment struct {
+	Content   string `json:"content"`
+	Filename  string `json:"filename"`
+	ContentID string `json:"content_id,omitempty"`
+}
+
 type resendTicketPayload struct {
-	From    string   `json:"from"`
-	To      []string `json:"to"`
-	Subject string   `json:"subject"`
-	HTML    string   `json:"html"`
-	Text    string   `json:"text"`
+	From        string             `json:"from"`
+	To          []string           `json:"to"`
+	Subject     string             `json:"subject"`
+	HTML        string             `json:"html"`
+	Text        string             `json:"text"`
+	Attachments []resendAttachment `json:"attachments,omitempty"`
 }
 
 func (m *resendTicketMailer) SendTicket(ctx context.Context, ticket TicketEmail) error {
 	payload, err := json.Marshal(resendTicketPayload{
-		From:    m.from,
-		To:      []string{ticket.To},
-		Subject: ticketEmailSubject(ticket),
-		HTML:    ticketEmailHTML(ticket),
-		Text:    ticketEmailText(ticket),
+		From:        m.from,
+		To:          []string{ticket.To},
+		Subject:     ticketEmailSubject(ticket),
+		HTML:        ticketEmailHTML(ticket),
+		Text:        ticketEmailText(ticket),
+		Attachments: resendAttachments(ticket),
 	})
 	if err != nil {
 		return fmt.Errorf("encode ticket email payload: %w", err)
@@ -143,46 +154,31 @@ func (m *resendTicketMailer) SendTicket(ctx context.Context, ticket TicketEmail)
 	return nil
 }
 
-func ticketEmailSubject(ticket TicketEmail) string {
-	return fmt.Sprintf("E-tiket Fayrly: %s (%s)", ticket.EventTitle, ticket.InvoiceNumber)
+// resendAttachments inlines each QR image so it renders inside the email body.
+func resendAttachments(ticket TicketEmail) []resendAttachment {
+	attachments := make([]resendAttachment, 0, len(ticket.Tickets))
+	for i, item := range ticket.Tickets {
+		if len(item.QRPNG) == 0 {
+			continue
+		}
+		attachments = append(attachments, resendAttachment{
+			Content:   base64.StdEncoding.EncodeToString(item.QRPNG),
+			Filename:  fmt.Sprintf("tiket-%d.png", i+1),
+			ContentID: ticketQRContentID(i),
+		})
+	}
+	return attachments
 }
 
-func paymentSummary(ticket TicketEmail) string {
-	// Core API charges store a friendly method (bca_va, qris, ...), while Snap
-	// checkouts only carry the Midtrans payment type, so fall back to it.
-	label := strings.TrimSpace(ticket.PaymentMethod)
-	if label == "" {
-		label = strings.TrimSpace(ticket.PaymentType)
+func ticketQRContentID(index int) string {
+	return fmt.Sprintf("ticket-qr-%d", index+1)
+}
+
+func ticketEmailSubject(ticket TicketEmail) string {
+	if len(ticket.Tickets) > 1 {
+		return fmt.Sprintf("E-tiket Fayrly: %s (%d tiket, %s)", ticket.EventTitle, len(ticket.Tickets), ticket.InvoiceNumber)
 	}
-	switch label {
-	case "bca_va":
-		label = "Virtual Account BCA"
-	case "bni_va":
-		label = "Virtual Account BNI"
-	case "bri_va":
-		label = "Virtual Account BRI"
-	case "permata_va":
-		label = "Virtual Account Permata"
-	case "mandiri_va":
-		label = "Mandiri Bill Payment"
-	case "qris":
-		label = "QRIS"
-	case "gopay":
-		label = "GoPay"
-	case "bank_transfer":
-		label = "Transfer Bank"
-	case "echannel":
-		label = "Mandiri Bill Payment"
-	case "other_qris":
-		label = "QRIS"
-	}
-	if label == "" {
-		return "-"
-	}
-	if number := strings.TrimSpace(ticket.VANumber); number != "" {
-		return label + " " + number
-	}
-	return label
+	return fmt.Sprintf("E-tiket Fayrly: %s (%s)", ticket.EventTitle, ticket.InvoiceNumber)
 }
 
 func eventDateLabel(at time.Time) string {
@@ -192,22 +188,10 @@ func eventDateLabel(at time.Time) string {
 	return at.In(time.FixedZone("WIB", 7*60*60)).Format("02 Jan 2006 15:04") + " WIB"
 }
 
-func formatRupiah(amount int64) string {
-	digits := strconv.FormatInt(amount, 10)
-	var out strings.Builder
-	for i, r := range digits {
-		if i > 0 && (len(digits)-i)%3 == 0 {
-			out.WriteByte('.')
-		}
-		out.WriteRune(r)
-	}
-	return "Rp" + out.String()
-}
-
 func ticketEmailText(ticket TicketEmail) string {
 	var b strings.Builder
 	b.WriteString("Halo,\n\n")
-	b.WriteString("Pembayaran tiket Anda sudah kami terima. Ini adalah e-tiket resmi Anda.\n\n")
+	b.WriteString("Pembayaran tiket Anda sudah kami terima. Ini e-tiket resmi Anda.\n\n")
 	fmt.Fprintf(&b, "No. invoice : %s\n", ticket.InvoiceNumber)
 	fmt.Fprintf(&b, "Acara       : %s\n", ticket.EventTitle)
 	fmt.Fprintf(&b, "Jadwal      : %s\n", eventDateLabel(ticket.EventStartsAt))
@@ -217,11 +201,13 @@ func ticketEmailText(ticket TicketEmail) string {
 	if strings.TrimSpace(ticket.VenueAddress) != "" {
 		fmt.Fprintf(&b, "Alamat      : %s\n", ticket.VenueAddress)
 	}
-	b.WriteString("\nRincian tiket:\n")
-	fmt.Fprintf(&b, "%s x %d @ %s\n", ticket.TicketName, ticket.Quantity, formatRupiah(ticket.UnitPrice))
-	fmt.Fprintf(&b, "Total       : %s\n", formatRupiah(ticket.Total))
-	fmt.Fprintf(&b, "Pembayaran  : %s\n", paymentSummary(ticket))
-	b.WriteString("\nTunjukkan email ini (atau tangkapan layarnya) di pintu masuk acara.\n\n")
+	b.WriteString("\nTiket Anda:\n")
+	for i, item := range ticket.Tickets {
+		fmt.Fprintf(&b, "%d. %s — %s\n", i+1, ticket.TicketName, item.AttendeeName)
+		fmt.Fprintf(&b, "   QR tiket: %s\n", item.VerifyURL)
+	}
+	b.WriteString("\nSatu QR hanya berlaku untuk satu orang dan tidak bisa dipindah tangan.\n")
+	b.WriteString("Tunjukkan QR ini (dari email atau tangkapan layar) di pintu masuk acara.\n\n")
 	b.WriteString("Salam,\nTim Fayrly\n")
 	return b.String()
 }
@@ -234,6 +220,19 @@ func ticketEmailHTML(ticket TicketEmail) string {
 	if strings.TrimSpace(ticket.VenueAddress) != "" {
 		venue += `<p style="margin:0;font-size:14px;line-height:1.6;color:#475569;">` + html.EscapeString(ticket.VenueAddress) + `</p>`
 	}
+
+	var cards strings.Builder
+	for i, item := range ticket.Tickets {
+		cards.WriteString(`<div style="margin:16px 0 0;padding:16px;border:1px solid #e2e8f0;border-radius:12px;">`)
+		cards.WriteString(`<p style="margin:0 0 2px;font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#64748b;">` + html.EscapeString(ticket.TicketName) + `</p>`)
+		cards.WriteString(`<p style="margin:0 0 12px;font-size:16px;font-weight:700;color:#0f172a;">` + html.EscapeString(item.AttendeeName) + `</p>`)
+		if len(item.QRPNG) > 0 {
+			cards.WriteString(fmt.Sprintf(`<img src="cid:%s" alt="QR e-tiket" width="180" height="180" style="display:block;border-radius:8px;background:#ffffff;" />`, ticketQRContentID(i)))
+		}
+		cards.WriteString(`<p style="margin:12px 0 0;font-size:12px;line-height:1.6;color:#64748b;">Tunjukkan QR ini ke panitia di pintu masuk. Satu QR hanya untuk satu orang.</p>`)
+		cards.WriteString(`</div>`)
+	}
+
 	return fmt.Sprintf(`<!doctype html>
 <html lang="id">
   <body style="margin:0;padding:24px;background:#f6f9f7;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
@@ -241,7 +240,7 @@ func ticketEmailHTML(ticket TicketEmail) string {
       <p style="margin:0 0 4px;font-size:13px;letter-spacing:2px;text-transform:uppercase;color:#059669;font-weight:700;">Fayrly</p>
       <h1 style="margin:0 0 8px;font-size:22px;color:#0f172a;">E-tiket Anda sudah terbit</h1>
       <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#334155;">
-        Pembayaran tiket Anda sudah kami terima. Tunjukkan email ini (atau tangkapan layarnya) di pintu masuk acara.
+        Pembayaran tiket Anda sudah kami terima. Berikut QR e-tiket milik Anda.
       </p>
       <div style="margin:0 0 20px;padding:16px;border-radius:12px;background:#ecfdf5;">
         <p style="margin:0 0 6px;font-size:17px;font-weight:700;color:#047857;">%s</p>
@@ -249,20 +248,7 @@ func ticketEmailHTML(ticket TicketEmail) string {
       </div>
       <p style="margin:0 0 4px;font-size:14px;color:#475569;">Jadwal: <strong>%s</strong></p>
       %s
-      <table style="width:100%%;margin:20px 0 0;border-collapse:collapse;font-size:14px;color:#334155;">
-        <tr>
-          <td style="padding:10px 0;border-top:1px solid #e2e8f0;">%s × %d</td>
-          <td style="padding:10px 0;border-top:1px solid #e2e8f0;text-align:right;">%s / tiket</td>
-        </tr>
-        <tr>
-          <td style="padding:10px 0;border-top:1px solid #e2e8f0;font-weight:700;">Total</td>
-          <td style="padding:10px 0;border-top:1px solid #e2e8f0;text-align:right;font-weight:700;">%s</td>
-        </tr>
-        <tr>
-          <td style="padding:10px 0;border-top:1px solid #e2e8f0;">Pembayaran</td>
-          <td style="padding:10px 0;border-top:1px solid #e2e8f0;text-align:right;">%s</td>
-        </tr>
-      </table>
+      %s
     </div>
     <p style="max-width:520px;margin:16px auto 0;font-size:12px;color:#94a3b8;text-align:center;">Email otomatis dari Fayrly. Jangan balas email ini.</p>
   </body>
@@ -271,9 +257,6 @@ func ticketEmailHTML(ticket TicketEmail) string {
 		html.EscapeString(ticket.InvoiceNumber),
 		html.EscapeString(eventDateLabel(ticket.EventStartsAt)),
 		venue,
-		html.EscapeString(ticket.TicketName), ticket.Quantity,
-		html.EscapeString(formatRupiah(ticket.UnitPrice)),
-		html.EscapeString(formatRupiah(ticket.Total)),
-		html.EscapeString(paymentSummary(ticket)),
+		cards.String(),
 	)
 }

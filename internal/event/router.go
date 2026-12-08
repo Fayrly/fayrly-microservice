@@ -33,6 +33,7 @@ func NewRouter(handler *Handler, tokens *authn.Manager, ping func(ctx context.Co
 	mux.Handle("GET /api/v1/events/{id}/orders/{order_id}", authenticatedOnly(handler.GetTicketOrder))
 	mux.Handle("POST /api/v1/events/{id}/orders/{order_id}/sync", authenticatedOnly(handler.SyncTicketOrder))
 	mux.HandleFunc("POST /api/v1/events/payment-notifications", handler.PaymentNotification)
+	mux.HandleFunc("GET /api/v1/tickets/{token}", handler.VerifyTicket)
 	mux.Handle("GET /api/v1/events/mine", authenticatedOnly(handler.ListMine))
 	mux.Handle("GET /api/v1/events/reviews", optional(handler.ListReviews))
 	mux.Handle("POST /api/v1/events/reviews/{id}/helpful", optional(handler.MarkReviewHelpful))

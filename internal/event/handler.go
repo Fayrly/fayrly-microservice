@@ -80,6 +80,8 @@ func (h *Handler) CreateTicketOrder(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, r, apierr.Conflict(err.Error()))
 		case errors.Is(err, ErrUnsupportedCurrency):
 			httpx.Error(w, r, apierr.BadRequest(err.Error()))
+		case errors.Is(err, ErrAttendeeCount), errors.Is(err, ErrAttendeeDetail):
+			httpx.Error(w, r, apierr.Validation(map[string]string{"attendees": err.Error()}))
 		case errors.Is(err, ErrMidtransUnavailable):
 			httpx.Error(w, r, apierr.New(http.StatusBadGateway, "payment_unavailable", "could not initialize payment"))
 		default:
@@ -98,6 +100,18 @@ func (h *Handler) GetTicketOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"data": order})
+}
+
+// VerifyTicket is the public, read-only lookup behind a scanned ticket QR. It
+// never exposes attendee contact details or payment data.
+func (h *Handler) VerifyTicket(w http.ResponseWriter, r *http.Request) {
+	ticket, err := h.service.VerifyTicket(r.Context(), r.PathValue("token"))
+	if err != nil {
+		httpx.Error(w, r, apierr.NotFound("ticket"))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, http.StatusOK, map[string]any{"data": ticket})
 }
 
 func (h *Handler) SyncTicketOrder(w http.ResponseWriter, r *http.Request) {
