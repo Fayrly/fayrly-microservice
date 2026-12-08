@@ -45,6 +45,12 @@ func TestEventDateLabelUsesWIB(t *testing.T) {
 	if got := eventDateLabel(time.Time{}); got != "-" {
 		t.Fatalf("eventDateLabel(zero) = %q, want %q", got, "-")
 	}
+	if got, want := eventDateLabelFriendly(at), "11 Desember 2026, 10:45 WIB"; got != want {
+		t.Fatalf("eventDateLabelFriendly() = %q, want %q", got, want)
+	}
+	if got := eventDateLabelFriendly(time.Time{}); got != "-" {
+		t.Fatalf("eventDateLabelFriendly(zero) = %q, want %q", got, "-")
+	}
 }
 
 func TestTicketEmailSubject(t *testing.T) {
@@ -71,7 +77,9 @@ func TestTicketEmailTextRendersPerAttendeeQR(t *testing.T) {
 		"QR tiket: https://fayrly.my.id/t/aaa111",
 		"2. CAT 2 — Sari Dewi",
 		"QR tiket: https://fayrly.my.id/t/bbb222",
-		"tidak bisa dipindah tangan",
+		"Halo Budi,",
+		"Tiket kamu (2 × CAT 2):",
+		"nggak bisa dipindah tangan",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text email tidak memuat %q\n%s", want, text)
@@ -103,10 +111,18 @@ func TestTicketEmailHTMLRendersInlineQRAndEscapes(t *testing.T) {
 		"&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;",
 		"Arena &lt;Bandung&gt;",
 		"Budi &lt;b&gt;",
-		"No. invoice FAY-57c57ebd",
-		"11 Dec 2026 10:45 WIB",
+		"Yay, tiket event kamu berhasil dibeli!",
+		"Hai Budi,",
+		"No. invoice :",
+		"FAY-57c57ebd",
+		"11 Desember 2026, 10:45 WIB",
+		"Tiket 1 dari 2",
+		"Tiket 2 dari 2",
 		`src="cid:ticket-qr-1"`,
 		`src="cid:ticket-qr-2"`,
+		`href="https://fayrly.my.id/t/aaa111"`,
+		`href="https://fayrly.my.id/t/bbb222"`,
+		"Lihat e-tiket",
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("html email tidak memuat %q", want)

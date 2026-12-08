@@ -188,10 +188,61 @@ func eventDateLabel(at time.Time) string {
 	return at.In(time.FixedZone("WIB", 7*60*60)).Format("02 Jan 2006 15:04") + " WIB"
 }
 
+var indonesianMonths = [...]string{
+	"Januari", "Februari", "Maret", "April", "Mei", "Juni",
+	"Juli", "Agustus", "September", "Oktober", "November", "Desember",
+}
+
+// eventDateLabelFriendly renders the schedule the way the email reads it:
+// "11 Desember 2026, 10:45 WIB".
+func eventDateLabelFriendly(at time.Time) string {
+	if at.IsZero() {
+		return "-"
+	}
+	wib := at.In(time.FixedZone("WIB", 7*60*60))
+	return fmt.Sprintf("%d %s %d, %s WIB", wib.Day(), indonesianMonths[int(wib.Month())-1], wib.Year(), wib.Format("15:04"))
+}
+
+// ticketEmailGreetingName greets the person who holds the tickets in this
+// message, so a shared inbox owner still sees their own name.
+func ticketEmailGreetingName(ticket TicketEmail) string {
+	for _, item := range ticket.Tickets {
+		if fields := strings.Fields(item.AttendeeName); len(fields) > 0 {
+			return fields[0]
+		}
+	}
+	return ""
+}
+
+// ticketHolderInitials builds the two-letter avatar label next to a holder name.
+func ticketHolderInitials(name string) string {
+	fields := strings.Fields(name)
+	switch {
+	case len(fields) == 0:
+		return "?"
+	case len(fields) == 1:
+		runes := []rune(fields[0])
+		if len(runes) > 1 {
+			return strings.ToUpper(string(runes[:2]))
+		}
+		return strings.ToUpper(string(runes))
+	default:
+		first, second := []rune(fields[0]), []rune(fields[1])
+		if len(first) == 0 || len(second) == 0 {
+			return "?"
+		}
+		return strings.ToUpper(string(first[0]) + string(second[0]))
+	}
+}
+
 func ticketEmailText(ticket TicketEmail) string {
 	var b strings.Builder
-	b.WriteString("Halo,\n\n")
-	b.WriteString("Pembayaran tiket Anda sudah kami terima. Ini e-tiket resmi Anda.\n\n")
+	if greeting := ticketEmailGreetingName(ticket); greeting != "" {
+		fmt.Fprintf(&b, "Halo %s,\n\n", greeting)
+	} else {
+		b.WriteString("Halo,\n\n")
+	}
+	fmt.Fprintf(&b, "Pembayaran tiket untuk event %q sudah kami terima. Ini e-tiket resmi kamu — simpan email ini biar gampang dibuka lagi pas di pintu masuk.\n\n", ticket.EventTitle)
 	fmt.Fprintf(&b, "No. invoice : %s\n", ticket.InvoiceNumber)
 	fmt.Fprintf(&b, "Acara       : %s\n", ticket.EventTitle)
 	fmt.Fprintf(&b, "Jadwal      : %s\n", eventDateLabel(ticket.EventStartsAt))
@@ -201,62 +252,128 @@ func ticketEmailText(ticket TicketEmail) string {
 	if strings.TrimSpace(ticket.VenueAddress) != "" {
 		fmt.Fprintf(&b, "Alamat      : %s\n", ticket.VenueAddress)
 	}
-	b.WriteString("\nTiket Anda:\n")
+	fmt.Fprintf(&b, "\nTiket kamu (%d × %s):\n", len(ticket.Tickets), ticket.TicketName)
 	for i, item := range ticket.Tickets {
 		fmt.Fprintf(&b, "%d. %s — %s\n", i+1, ticket.TicketName, item.AttendeeName)
 		fmt.Fprintf(&b, "   QR tiket: %s\n", item.VerifyURL)
 	}
-	b.WriteString("\nSatu QR hanya berlaku untuk satu orang dan tidak bisa dipindah tangan.\n")
-	b.WriteString("Tunjukkan QR ini (dari email atau tangkapan layar) di pintu masuk acara.\n\n")
-	b.WriteString("Salam,\nTim Fayrly\n")
+	b.WriteString("\nSatu QR cuma berlaku buat satu orang dan nggak bisa dipindah tangan.\n")
+	b.WriteString("Tunjukkan QR ini (dari email atau tangkapan layar) ke panitia di pintu masuk.\n\n")
+	b.WriteString("Salam hangat,\nTim Fayrly\n")
 	return b.String()
 }
 
 func ticketEmailHTML(ticket TicketEmail) string {
-	venue := ""
-	if strings.TrimSpace(ticket.VenueName) != "" {
-		venue = `<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#475569;">Lokasi: ` + html.EscapeString(ticket.VenueName) + `</p>`
+	greetingLine := "Hai,"
+	if greeting := ticketEmailGreetingName(ticket); greeting != "" {
+		greetingLine = "Hai " + html.EscapeString(greeting) + ","
 	}
-	if strings.TrimSpace(ticket.VenueAddress) != "" {
-		venue += `<p style="margin:0;font-size:14px;line-height:1.6;color:#475569;">` + html.EscapeString(ticket.VenueAddress) + `</p>`
+
+	var holders strings.Builder
+	for _, item := range ticket.Tickets {
+		name := html.EscapeString(strings.TrimSpace(item.AttendeeName))
+		if name == "" {
+			name = "Pemegang tiket"
+		}
+		fmt.Fprintf(&holders, `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;margin:0 0 14px;"><tr>`+
+			`<td style="width:46px;vertical-align:top;"><span style="display:inline-block;width:38px;height:38px;line-height:38px;border-radius:999px;background:#def5e5;color:#1a4a3d;font-size:13px;font-weight:700;text-align:center;">%s</span></td>`+
+			`<td style="vertical-align:top;padding-top:2px;"><p style="margin:0;font-size:15px;font-weight:700;color:#0f172a;">%s</p><p style="margin:2px 0 0;font-size:13px;color:#64748b;">%s</p></td>`+
+			`<td style="vertical-align:top;padding-top:2px;text-align:right;white-space:nowrap;"><p style="margin:0;font-size:12px;color:#64748b;">Tiket kamu</p><p style="margin:2px 0 0;font-size:14px;font-weight:700;color:#0f172a;">1 &times; %s</p></td>`+
+			`</tr></table>`,
+			ticketHolderInitials(item.AttendeeName), name,
+			html.EscapeString(ticket.TicketName), html.EscapeString(ticket.TicketName))
+	}
+
+	venue := ""
+	if name := strings.TrimSpace(ticket.VenueName); name != "" {
+		venue = `<p style="margin:0 0 2px;font-size:15px;line-height:1.6;color:#334155;">` + html.EscapeString(name) + `</p>`
+	}
+	if address := strings.TrimSpace(ticket.VenueAddress); address != "" {
+		venue += `<p style="margin:0;font-size:14px;line-height:1.7;color:#64748b;">` + html.EscapeString(address) + `</p>`
+	}
+	venueBlock := ""
+	if venue != "" {
+		venueBlock = `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;margin:0 0 4px;"><tr>` +
+			`<td style="width:26px;vertical-align:top;font-size:15px;line-height:1.6;">📍</td>` +
+			`<td style="vertical-align:top;">` + venue + `</td></tr></table>`
 	}
 
 	var cards strings.Builder
 	for i, item := range ticket.Tickets {
-		cards.WriteString(`<div style="margin:16px 0 0;padding:16px;border:1px solid #e2e8f0;border-radius:12px;">`)
-		cards.WriteString(`<p style="margin:0 0 2px;font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#64748b;">` + html.EscapeString(ticket.TicketName) + `</p>`)
-		cards.WriteString(`<p style="margin:0 0 12px;font-size:16px;font-weight:700;color:#0f172a;">` + html.EscapeString(item.AttendeeName) + `</p>`)
-		if len(item.QRPNG) > 0 {
-			cards.WriteString(fmt.Sprintf(`<img src="cid:%s" alt="QR e-tiket" width="180" height="180" style="display:block;border-radius:8px;background:#ffffff;" />`, ticketQRContentID(i)))
+		name := html.EscapeString(strings.TrimSpace(item.AttendeeName))
+		if name == "" {
+			name = "Pemegang tiket"
 		}
-		cards.WriteString(`<p style="margin:12px 0 0;font-size:12px;line-height:1.6;color:#64748b;">Tunjukkan QR ini ke panitia di pintu masuk. Satu QR hanya untuk satu orang.</p>`)
+		qr := ""
+		if len(item.QRPNG) > 0 {
+			qr = fmt.Sprintf(`<img src="cid:%s" alt="QR e-tiket" width="180" height="180" style="display:block;margin:16px auto 0;border-radius:10px;background:#ffffff;" />`, ticketQRContentID(i))
+		}
+		cards.WriteString(`<div style="margin:0 0 16px;padding:18px 18px 20px;border:1px solid #e8ecea;border-radius:14px;">`)
+		if total := len(ticket.Tickets); total > 1 {
+			cards.WriteString(fmt.Sprintf(`<p style="margin:0;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#64748b;font-weight:700;">Tiket %d dari %d</p>`, i+1, total))
+		}
+		cards.WriteString(`<p style="margin:6px 0 0;font-size:16px;font-weight:700;color:#0f172a;">` + name + `</p>`)
+		cards.WriteString(`<p style="margin:2px 0 0;font-size:13px;color:#64748b;">` + html.EscapeString(ticket.TicketName) + `</p>`)
+		cards.WriteString(qr)
+		cards.WriteString(`<p style="margin:14px 0 0;font-size:12px;line-height:1.6;color:#64748b;text-align:center;">Tunjukkan QR ini ke panitia di pintu masuk — dari email atau tangkapan layar sama-sama boleh.</p>`)
+		cards.WriteString(fmt.Sprintf(`<table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:16px auto 0;"><tr><td style="background:#1a4a3d;border-radius:999px;"><a href="%s" style="display:inline-block;padding:12px 26px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">Lihat e-tiket</a></td></tr></table>`, html.EscapeString(item.VerifyURL)))
 		cards.WriteString(`</div>`)
 	}
 
 	return fmt.Sprintf(`<!doctype html>
 <html lang="id">
-  <body style="margin:0;padding:24px;background:#f6f9f7;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
-    <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;">
-      <p style="margin:0 0 4px;font-size:13px;letter-spacing:2px;text-transform:uppercase;color:#059669;font-weight:700;">Fayrly</p>
-      <h1 style="margin:0 0 8px;font-size:22px;color:#0f172a;">E-tiket Anda sudah terbit</h1>
-      <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#334155;">
-        Pembayaran tiket Anda sudah kami terima. Berikut QR e-tiket milik Anda.
-      </p>
-      <div style="margin:0 0 20px;padding:16px;border-radius:12px;background:#ecfdf5;">
-        <p style="margin:0 0 6px;font-size:17px;font-weight:700;color:#047857;">%s</p>
-        <p style="margin:0;font-size:13px;color:#065f46;">No. invoice %s</p>
-      </div>
-      <p style="margin:0 0 4px;font-size:14px;color:#475569;">Jadwal: <strong>%s</strong></p>
-      %s
-      %s
-    </div>
-    <p style="max-width:520px;margin:16px auto 0;font-size:12px;color:#94a3b8;text-align:center;">Email otomatis dari Fayrly. Jangan balas email ini.</p>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>E-tiket %s</title>
+  </head>
+  <body style="margin:0;padding:0;background:#f1f3f2;">
+    <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;background:#f1f3f2;">
+      <tr>
+        <td align="center" style="padding:26px 14px 34px;">
+          <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;max-width:560px;">
+            <tr>
+              <td style="padding:0 6px 18px;">
+                <span style="font-family:Arial,Helvetica,sans-serif;font-size:26px;font-weight:700;letter-spacing:-0.6px;color:#12362d;">fayrly</span>
+              </td>
+            </tr>
+            <tr>
+              <td style="background:#ffffff;border-radius:18px;padding:30px 26px 28px;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
+                <h1 style="margin:0 0 18px;font-size:22px;line-height:1.3;font-weight:700;color:#0f172a;">Yay, tiket event kamu berhasil dibeli!</h1>
+                <p style="margin:0 0 12px;font-size:15px;color:#334155;">%s</p>
+                <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">Tiket untuk event &#8220;%s&#8221; sudah berhasil dibeli. Simpan email ini biar QR-nya gampang kamu buka lagi pas di pintu masuk.</p>
+                <p style="margin:0 0 18px;font-size:14px;color:#64748b;">No. invoice : <strong style="color:#0f172a;">%s</strong></p>
+                <div style="height:1px;background:#e8ecea;line-height:1px;">&nbsp;</div>
+                <div style="padding:18px 0 4px;">%s</div>
+                <div style="height:1px;background:#e8ecea;line-height:1px;">&nbsp;</div>
+                <h2 style="margin:22px 0 12px;font-size:20px;line-height:1.35;font-weight:700;color:#0f172a;">%s</h2>
+                <p style="margin:0 0 10px;font-size:15px;line-height:1.6;color:#334155;">📅 %s</p>
+                %s
+                <div style="height:1px;background:#e8ecea;margin:22px 0 18px;line-height:1px;">&nbsp;</div>
+                <p style="margin:0 0 14px;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#64748b;font-weight:700;">QR tiket kamu</p>
+                %s
+                <p style="margin:0;font-size:13px;line-height:1.7;color:#475569;">Satu QR cuma berlaku buat satu orang dan nggak bisa dipindah tangan. Kalau tiketnya buat teman, teruskan email ini ke dia, ya.</p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 8px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.7;color:#8a9a94;text-align:center;">
+                Email otomatis dari Fayrly, nggak perlu dibalas. Ada kendala? Hubungi penyelenggara acara lewat halaman event di fayrly.my.id.
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
   </body>
 </html>`,
 		html.EscapeString(ticket.EventTitle),
+		greetingLine,
+		html.EscapeString(ticket.EventTitle),
 		html.EscapeString(ticket.InvoiceNumber),
-		html.EscapeString(eventDateLabel(ticket.EventStartsAt)),
-		venue,
+		holders.String(),
+		html.EscapeString(ticket.EventTitle),
+		eventDateLabelFriendly(ticket.EventStartsAt),
+		venueBlock,
 		cards.String(),
 	)
 }
