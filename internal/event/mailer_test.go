@@ -79,6 +79,8 @@ func TestTicketEmailTextRendersPerAttendeeQR(t *testing.T) {
 		"QR tiket: https://fayrly.my.id/t/bbb222",
 		"Halo Budi,",
 		"Tiket kamu (2 × CAT 2):",
+		"PT Fatamorgana Abadi Indah Harapan Angkasa",
+		"Pacific Century Place SCBD",
 		"nggak bisa dipindah tangan",
 	} {
 		if !strings.Contains(text, want) {
@@ -124,6 +126,8 @@ func TestTicketEmailHTMLRendersInlineQRAndEscapes(t *testing.T) {
 		`href="https://fayrly.my.id/t/aaa111"`,
 		`href="https://fayrly.my.id/t/bbb222"`,
 		"Lihat e-tiket",
+		"PT Fatamorgana Abadi Indah Harapan Angkasa",
+		"Pacific Century Place SCBD, Tower A Lt. 12",
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("html email tidak memuat %q", want)

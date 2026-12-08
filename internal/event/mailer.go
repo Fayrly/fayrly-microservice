@@ -24,6 +24,13 @@ var brandLogoPNG []byte
 // ticketLogoContentID is the CID the header image points at.
 const ticketLogoContentID = "brand-logo"
 
+// companyName and companyAddress are the legal-entity details printed beside
+// the logo in the email header and in the plain-text signature.
+const (
+	companyName    = "PT Fatamorgana Abadi Indah Harapan Angkasa"
+	companyAddress = "Pacific Century Place SCBD, Tower A Lt. 12, Jl. Jend. Sudirman Kav. 52-53, Senayan, Kebayoran Baru, Jakarta Selatan 12190"
+)
+
 // TicketEmailItem is one attendee's ticket inside a ticket email.
 type TicketEmailItem struct {
 	AttendeeName string
@@ -277,6 +284,7 @@ func ticketEmailText(ticket TicketEmail) string {
 	b.WriteString("\nSatu QR cuma berlaku buat satu orang dan nggak bisa dipindah tangan.\n")
 	b.WriteString("Tunjukkan QR ini (dari email atau tangkapan layar) ke panitia di pintu masuk.\n\n")
 	b.WriteString("Salam hangat,\nTim Fayrly\n")
+	fmt.Fprintf(&b, "\n%s\n%s\n", companyName, companyAddress)
 	return b.String()
 }
 
@@ -351,7 +359,17 @@ func ticketEmailHTML(ticket TicketEmail) string {
           <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;max-width:560px;">
             <tr>
               <td style="padding:0 6px 18px;">
-                <img src="cid:brand-logo" alt="Fayrly" width="140" height="51" style="display:block;width:140px;height:auto;border:0;outline:none;text-decoration:none;" />
+                <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;">
+                  <tr>
+                    <td style="width:104px;padding:0 12px 0 0;vertical-align:middle;">
+                      <img src="cid:brand-logo" alt="Fayrly" width="104" height="38" style="display:block;width:104px;height:auto;border:0;outline:none;text-decoration:none;" />
+                    </td>
+                    <td style="padding:0 0 0 12px;vertical-align:middle;border-left:1px solid #d9e2dd;">
+                      <p style="margin:0;font-size:10.5px;line-height:1.45;font-weight:700;color:#334155;">%s</p>
+                      <p style="margin:3px 0 0;font-size:10px;line-height:1.55;color:#8a9a94;">%s</p>
+                    </td>
+                  </tr>
+                </table>
               </td>
             </tr>
             <tr>
@@ -384,6 +402,8 @@ func ticketEmailHTML(ticket TicketEmail) string {
   </body>
 </html>`,
 		html.EscapeString(ticket.EventTitle),
+		html.EscapeString(companyName),
+		html.EscapeString(companyAddress),
 		greetingLine,
 		html.EscapeString(ticket.EventTitle),
 		html.EscapeString(ticket.InvoiceNumber),
