@@ -828,9 +828,6 @@ func (s *Service) queueOrderEmails(ctx context.Context, orderID string) {
 // sendTicketEmail delivers the e-ticket after a successful payment. Delivery
 // problems are logged and never fail the payment flow.
 func (s *Service) sendTicketEmail(ctx context.Context, orderID string) {
-	if s.mailer == nil || !s.mailer.Enabled() {
-		return
-	}
 	emails, err := s.repo.TicketEmails(ctx, orderID)
 	if err != nil {
 		slog.Error("load ticket email details", "order_id", orderID, "error", err)
@@ -846,7 +843,7 @@ func (s *Service) sendTicketEmail(ctx context.Context, orderID string) {
 			slog.Error("render ticket email", "order_id", orderID, "to", data.To, "error", err)
 			continue
 		}
-		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err = s.mailer.SendTicket(sendCtx, mail)
 		cancel()
 		if err != nil {
@@ -860,44 +857,22 @@ func (s *Service) sendTicketEmail(ctx context.Context, orderID string) {
 // sendInvoiceEmail sends the paid order receipt to the buyer. A delivery problem
 // is logged and never changes the order status.
 func (s *Service) sendInvoiceEmail(ctx context.Context, orderID string) {
-	if s.mailer == nil || !s.mailer.Enabled() {
-		return
-	}
-	data, err := s.repo.InvoiceEmailData(ctx, orderID)
+	mail, err := s.repo.InvoiceEmail(ctx, orderID)
 	if err != nil {
 		slog.Error("load invoice email details", "order_id", orderID, "error", err)
 		return
 	}
-	if data.To == "" {
+	if mail.To == "" {
 		slog.Warn("invoice email skipped: no buyer email", "order_id", orderID)
 		return
 	}
-	paymentType := data.PaymentType
-	if strings.TrimSpace(paymentType) == "" {
-		paymentType = data.PaymentMethod
-	}
-	mail := InvoiceEmail{
-		To:            data.To,
-		InvoiceNumber: data.InvoiceNumber,
-		EventTitle:    data.EventTitle,
-		EventStartsAt: data.EventStartsAt,
-		VenueName:     data.VenueName,
-		VenueAddress:  data.VenueAddress,
-		TicketName:    data.TicketName,
-		Quantity:      data.Quantity,
-		UnitPrice:     data.UnitPrice,
-		TotalAmount:   data.TotalAmount,
-		Currency:      data.Currency,
-		PaymentType:   paymentType,
-		PaidAt:        data.PaidAt,
-	}
-	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if err := s.mailer.SendInvoice(sendCtx, mail); err != nil {
-		slog.Error("send invoice email", "order_id", orderID, "to", data.To, "error", err)
+	if err := s.mailer.SendInvoice(sendCtx, *mail); err != nil {
+		slog.Error("send invoice email", "order_id", orderID, "to", mail.To, "error", err)
 		return
 	}
-	slog.Info("invoice email sent", "order_id", orderID, "to", data.To, "invoice", mail.InvoiceNumber)
+	slog.Info("invoice email sent", "order_id", orderID, "to", mail.To, "invoice", mail.InvoiceNumber)
 }
 
 var _ = subtle.ConstantTimeCompare

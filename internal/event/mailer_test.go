@@ -56,7 +56,7 @@ func sampleInvoice() InvoiceEmail {
 }
 
 func TestGroupThousands(t *testing.T) {
-	cases := map[int64]string{0: "0", 500: "500", 150000: "150.000", 1250000: "1.250.000", -45000: "-45.000"}
+	cases := map[int64]string{0: "0", 500: "500", 150000: "150.000", 1250000: "1.250.000"}
 	for amount, want := range cases {
 		if got := groupThousands(amount); got != want {
 			t.Errorf("groupThousands(%d) = %q, want %q", amount, got, want)
@@ -78,10 +78,8 @@ func TestInvoiceEmailTextRendersAmounts(t *testing.T) {
 	text := invoiceEmailText(sampleInvoice())
 	for _, want := range []string{
 		"No. invoice   : FAY-57c57ebd",
-		"Status        : Lunas",
-		"Acara         : Midtrans Sandbox Test Night",
 		"Jadwal        : 11 Dec 2026 10:45 WIB",
-		"1. CAT 2 — 2 × Rp150.000 = Rp300.000",
+		"CAT 2 — 2 × Rp150.000 = Rp300.000",
 		"Total dibayar : Rp300.000",
 		"Metode bayar  : Transfer bank (Virtual Account)",
 		"Dibayar pada  : 9 Desember 2026, 14:05 WIB",
