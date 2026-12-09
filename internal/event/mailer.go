@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,12 +52,31 @@ type TicketEmail struct {
 	Tickets       []TicketEmailItem
 }
 
-// TicketMailer delivers e-ticket email to buyers. Enabled reports whether
-// delivery is configured; when false nothing is sent and the order flow keeps
-// working.
+// InvoiceEmail is the paid order receipt. It carries the prices that the
+// e-ticket email leaves out, and it goes once per order to the buyer address.
+type InvoiceEmail struct {
+	To            string
+	InvoiceNumber string
+	EventTitle    string
+	EventStartsAt time.Time
+	VenueName     string
+	VenueAddress  string
+	TicketName    string
+	Quantity      int
+	UnitPrice     int64
+	TotalAmount   int64
+	Currency      string
+	PaymentType   string
+	PaidAt        time.Time
+}
+
+// TicketMailer delivers e-ticket and invoice email to buyers. Enabled reports
+// whether delivery is configured; when false nothing is sent and the order flow
+// keeps working.
 type TicketMailer interface {
 	Enabled() bool
 	SendTicket(ctx context.Context, ticket TicketEmail) error
+	SendInvoice(ctx context.Context, invoice InvoiceEmail) error
 }
 
 type MailerConfig struct {
@@ -99,6 +119,10 @@ func (disabledTicketMailer) SendTicket(context.Context, TicketEmail) error {
 	return ErrTicketMailUnavailable
 }
 
+func (disabledTicketMailer) SendInvoice(context.Context, InvoiceEmail) error {
+	return ErrTicketMailUnavailable
+}
+
 type logTicketMailer struct {
 	logger *slog.Logger
 }
@@ -111,6 +135,16 @@ func (m *logTicketMailer) SendTicket(_ context.Context, ticket TicketEmail) erro
 		"subject", ticketEmailSubject(ticket),
 		"tickets", len(ticket.Tickets),
 		"body", ticketEmailText(ticket),
+	)
+	return nil
+}
+
+func (m *logTicketMailer) SendInvoice(_ context.Context, invoice InvoiceEmail) error {
+	m.logger.Info("invoice email delivery is in log mode",
+		"to", invoice.To,
+		"subject", invoiceEmailSubject(invoice),
+		"invoice", invoice.InvoiceNumber,
+		"body", invoiceEmailText(invoice),
 	)
 	return nil
 }
@@ -139,7 +173,7 @@ type resendTicketPayload struct {
 }
 
 func (m *resendTicketMailer) SendTicket(ctx context.Context, ticket TicketEmail) error {
-	payload, err := json.Marshal(resendTicketPayload{
+	return m.post(ctx, "ticket email", resendTicketPayload{
 		From:        m.from,
 		To:          []string{ticket.To},
 		Subject:     ticketEmailSubject(ticket),
@@ -147,40 +181,62 @@ func (m *resendTicketMailer) SendTicket(ctx context.Context, ticket TicketEmail)
 		Text:        ticketEmailText(ticket),
 		Attachments: resendAttachments(ticket),
 	})
+}
+
+func (m *resendTicketMailer) SendInvoice(ctx context.Context, invoice InvoiceEmail) error {
+	return m.post(ctx, "invoice email", resendTicketPayload{
+		From:        m.from,
+		To:          []string{invoice.To},
+		Subject:     invoiceEmailSubject(invoice),
+		HTML:        invoiceEmailHTML(invoice),
+		Text:        invoiceEmailText(invoice),
+		Attachments: resendLogoAttachments(),
+	})
+}
+
+func (m *resendTicketMailer) post(ctx context.Context, kind string, payload resendTicketPayload) error {
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("encode ticket email payload: %w", err)
+		return fmt.Errorf("encode %s payload: %w", kind, err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.resend.com/emails", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.resend.com/emails", bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build ticket email request: %w", err)
+		return fmt.Errorf("build %s request: %w", kind, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+m.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("send ticket email: %w", err)
+		return fmt.Errorf("send %s: %w", kind, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return fmt.Errorf("send ticket email: provider returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("send %s: provider returned %d: %s", kind, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+// resendLogoAttachments inlines the wordmark so the header renders in every
+// client, even when remote images are blocked.
+func resendLogoAttachments() []resendAttachment {
+	if len(brandLogoPNG) == 0 {
+		return nil
+	}
+	return []resendAttachment{{
+		Content:   base64.StdEncoding.EncodeToString(brandLogoPNG),
+		Filename:  "fayrly-logo.png",
+		ContentID: ticketLogoContentID,
+	}}
 }
 
 // resendAttachments inlines each QR image so it renders inside the email body.
 func resendAttachments(ticket TicketEmail) []resendAttachment {
 	attachments := make([]resendAttachment, 0, len(ticket.Tickets)+1)
-	if len(brandLogoPNG) > 0 {
-		attachments = append(attachments, resendAttachment{
-			Content:   base64.StdEncoding.EncodeToString(brandLogoPNG),
-			Filename:  "fayrly-logo.png",
-			ContentID: ticketLogoContentID,
-		})
-	}
+	attachments = append(attachments, resendLogoAttachments()...)
 	for i, item := range ticket.Tickets {
 		if len(item.QRPNG) == 0 {
 			continue
@@ -288,6 +344,213 @@ func ticketEmailText(ticket TicketEmail) string {
 	return b.String()
 }
 
+// emailHeader renders the wordmark plus the legal-entity block that opens every
+// Fayrly email.
+func emailHeader() string {
+	return fmt.Sprintf(`<tr>
+              <td style="padding:0 6px 18px;">
+                <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;">
+                  <tr>
+                    <td style="width:104px;padding:0 12px 0 0;vertical-align:middle;">
+                      <img src="cid:brand-logo" alt="Fayrly" width="104" height="38" style="display:block;width:104px;height:auto;border:0;outline:none;text-decoration:none;" />
+                    </td>
+                    <td style="padding:0 0 0 12px;vertical-align:middle;border-left:1px solid #d9e2dd;">
+                      <p style="margin:0;font-size:10.5px;line-height:1.45;font-weight:700;color:#334155;">%s</p>
+                      <p style="margin:3px 0 0;font-size:10px;line-height:1.55;color:#8a9a94;">%s</p>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>`,
+		html.EscapeString(companyName), html.EscapeString(companyAddress))
+}
+
+// groupThousands writes 150000 as "150.000", the way Indonesian receipts do.
+func groupThousands(amount int64) string {
+	negative := amount < 0
+	if negative {
+		amount = -amount
+	}
+	digits := strconv.FormatInt(amount, 10)
+	var b strings.Builder
+	for i, digit := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte('.')
+		}
+		b.WriteRune(digit)
+	}
+	if negative {
+		return "-" + b.String()
+	}
+	return b.String()
+}
+
+// moneyLabel renders an amount with its currency: "Rp150.000".
+func moneyLabel(amount int64, currency string) string {
+	if currency == "" || strings.EqualFold(currency, "IDR") {
+		return "Rp" + groupThousands(amount)
+	}
+	return groupThousands(amount) + " " + strings.ToUpper(currency)
+}
+
+// paymentTypeLabel turns a Midtrans payment type or Fayrly payment method into
+// words a buyer recognises on a receipt.
+func paymentTypeLabel(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "":
+		return ""
+	case "bank_transfer", "bca_va", "bni_va", "bri_va", "permata_va", "va_number":
+		return "Transfer bank (Virtual Account)"
+	case "echannel", "mandiri_va":
+		return "Mandiri Bill Payment"
+	case "qris", "other_qris":
+		return "QRIS"
+	case "gopay":
+		return "GoPay"
+	case "credit_card":
+		return "Kartu kredit"
+	default:
+		return strings.ToUpper(strings.TrimSpace(value))
+	}
+}
+
+func invoiceEmailSubject(invoice InvoiceEmail) string {
+	return fmt.Sprintf("Invoice Fayrly: %s (%s)", invoice.EventTitle, invoice.InvoiceNumber)
+}
+
+func invoiceEmailText(invoice InvoiceEmail) string {
+	var b strings.Builder
+	b.WriteString("Halo,\n\n")
+	fmt.Fprintf(&b, "Terima kasih sudah membeli tiket %q. Pembayaran kamu sudah kami terima, dan ini invoice resminya.\n\n", invoice.EventTitle)
+	fmt.Fprintf(&b, "No. invoice   : %s\n", invoice.InvoiceNumber)
+	fmt.Fprintf(&b, "Status        : Lunas\n")
+	fmt.Fprintf(&b, "Acara         : %s\n", invoice.EventTitle)
+	fmt.Fprintf(&b, "Jadwal        : %s\n", eventDateLabel(invoice.EventStartsAt))
+	if strings.TrimSpace(invoice.VenueName) != "" {
+		fmt.Fprintf(&b, "Lokasi        : %s\n", invoice.VenueName)
+	}
+	if strings.TrimSpace(invoice.VenueAddress) != "" {
+		fmt.Fprintf(&b, "Alamat        : %s\n", invoice.VenueAddress)
+	}
+	b.WriteString("\nRincian pesanan:\n")
+	fmt.Fprintf(&b, "1. %s — %d × %s = %s\n", invoice.TicketName, invoice.Quantity,
+		moneyLabel(invoice.UnitPrice, invoice.Currency), moneyLabel(invoice.TotalAmount, invoice.Currency))
+	b.WriteString("\n")
+	fmt.Fprintf(&b, "Total dibayar : %s\n", moneyLabel(invoice.TotalAmount, invoice.Currency))
+	if method := paymentTypeLabel(invoice.PaymentType); method != "" {
+		fmt.Fprintf(&b, "Metode bayar  : %s\n", method)
+	}
+	if !invoice.PaidAt.IsZero() {
+		fmt.Fprintf(&b, "Dibayar pada  : %s\n", eventDateLabelFriendly(invoice.PaidAt))
+	}
+	b.WriteString("\nE-tiket dan QR-nya sudah kami kirim ke email masing-masing pemegang tiket. Simpan email ini sebagai bukti pembayaran.\n\n")
+	b.WriteString("Salam hangat,\nTim Fayrly\n")
+	fmt.Fprintf(&b, "\n%s\n%s\n", companyName, companyAddress)
+	return b.String()
+}
+
+func invoiceEmailHTML(invoice InvoiceEmail) string {
+	venue := ""
+	if name := strings.TrimSpace(invoice.VenueName); name != "" {
+		venue = `<p style="margin:0 0 2px;font-size:15px;line-height:1.6;color:#334155;">` + html.EscapeString(name) + `</p>`
+	}
+	if address := strings.TrimSpace(invoice.VenueAddress); address != "" {
+		venue += `<p style="margin:0;font-size:14px;line-height:1.7;color:#64748b;">` + html.EscapeString(address) + `</p>`
+	}
+	venueBlock := ""
+	if venue != "" {
+		venueBlock = `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin:0;"><tr>` +
+			`<td style="width:26px;vertical-align:top;font-size:15px;line-height:1.6;">📍</td>` +
+			`<td style="vertical-align:top;">` + venue + `</td></tr></table>`
+	}
+
+	paymentLine := ""
+	if method := paymentTypeLabel(invoice.PaymentType); method != "" {
+		paymentLine = html.EscapeString(method)
+	}
+	if !invoice.PaidAt.IsZero() {
+		paidAt := eventDateLabelFriendly(invoice.PaidAt)
+		if paymentLine != "" {
+			paymentLine += " &middot; "
+		}
+		paymentLine += "dibayar " + html.EscapeString(paidAt)
+	}
+	paymentBlock := ""
+	if paymentLine != "" {
+		paymentBlock = `<p style="margin:12px 0 0;font-size:13px;line-height:1.6;color:#64748b;">` + paymentLine + `</p>`
+	}
+
+	lineItem := fmt.Sprintf(`<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;"><tr>`+
+		`<td style="vertical-align:top;padding:0 12px 0 0;"><p style="margin:0;font-size:15px;font-weight:700;color:#0f172a;">%s</p>`+
+		`<p style="margin:3px 0 0;font-size:13px;color:#64748b;">%d &times; %s</p></td>`+
+		`<td style="vertical-align:top;text-align:right;white-space:nowrap;"><p style="margin:0;font-size:15px;font-weight:700;color:#0f172a;">%s</p></td>`+
+		`</tr></table>`,
+		html.EscapeString(invoice.TicketName), invoice.Quantity,
+		moneyLabel(invoice.UnitPrice, invoice.Currency), moneyLabel(invoice.TotalAmount, invoice.Currency))
+
+	return fmt.Sprintf(`<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Invoice %s</title>
+  </head>
+  <body style="margin:0;padding:0;background:#f1f3f2;">
+    <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;background:#f1f3f2;">
+      <tr>
+        <td align="center" style="padding:26px 14px 34px;">
+          <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;max-width:560px;">
+            %s
+            <tr>
+              <td style="background:#ffffff;border-radius:18px;padding:30px 26px 28px;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
+                <h1 style="margin:0 0 18px;font-size:22px;line-height:1.3;font-weight:700;color:#0f172a;">Pembayaran kamu sudah kami terima</h1>
+                <p style="margin:0 0 12px;font-size:15px;color:#334155;">Hai,</p>
+                <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">Terima kasih sudah beli tiket &#8220;%s&#8221;. Ini invoice resmi untuk pesananmu &#8212; simpan email ini sebagai bukti pembayaran.</p>
+                <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;"><tr>
+                  <td style="vertical-align:middle;"><p style="margin:0;font-size:14px;color:#64748b;">No. invoice : <strong style="color:#0f172a;">%s</strong></p></td>
+                  <td style="vertical-align:middle;text-align:right;"><span style="display:inline-block;padding:4px 12px;border-radius:999px;background:#def5e5;color:#1a4a3d;font-size:12px;font-weight:700;">Lunas</span></td>
+                </tr></table>
+                <div style="height:1px;background:#e8ecea;margin:18px 0;line-height:1px;">&nbsp;</div>
+                <h2 style="margin:0 0 12px;font-size:20px;line-height:1.35;font-weight:700;color:#0f172a;">%s</h2>
+                <p style="margin:0 0 10px;font-size:15px;line-height:1.6;color:#334155;">📅 %s</p>
+                %s
+                <div style="height:1px;background:#e8ecea;margin:22px 0 18px;line-height:1px;">&nbsp;</div>
+                <p style="margin:0 0 14px;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#64748b;font-weight:700;">Rincian pesanan</p>
+                %s
+                <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;margin:16px 0 0;background:#f1f5f3;border-radius:12px;"><tr>
+                  <td style="padding:14px 16px;font-size:14px;font-weight:700;color:#334155;">Total dibayar</td>
+                  <td style="padding:14px 16px;font-size:18px;font-weight:700;color:#1a4a3d;text-align:right;white-space:nowrap;">%s</td>
+                </tr></table>
+                %s
+                <div style="height:1px;background:#e8ecea;margin:22px 0 18px;line-height:1px;">&nbsp;</div>
+                <p style="margin:0 0 12px;font-size:13px;line-height:1.7;color:#475569;">E-tiket dan QR-nya sudah kami kirim ke email masing-masing pemegang tiket. Kalau belum kamu lihat, cek folder spam dulu, ya.</p>
+                <p style="margin:0;font-size:13px;line-height:1.7;color:#475569;">Ada yang kurang jelas soal tagihan ini? Hubungi penyelenggara acara lewat halaman event di fayrly.my.id, atau balas email ini.</p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 8px 0;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.7;color:#8a9a94;text-align:center;">
+                Email otomatis dari Fayrly, nggak perlu dibalas. Invoice ini dibuat otomatis setelah pembayaran dikonfirmasi.
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`,
+		html.EscapeString(invoice.InvoiceNumber),
+		emailHeader(),
+		html.EscapeString(invoice.EventTitle),
+		html.EscapeString(invoice.InvoiceNumber),
+		html.EscapeString(invoice.EventTitle),
+		eventDateLabelFriendly(invoice.EventStartsAt),
+		venueBlock,
+		lineItem,
+		moneyLabel(invoice.TotalAmount, invoice.Currency),
+		paymentBlock,
+	)
+}
+
 func ticketEmailHTML(ticket TicketEmail) string {
 	greetingLine := "Hai,"
 	if greeting := ticketEmailGreetingName(ticket); greeting != "" {
@@ -357,21 +620,7 @@ func ticketEmailHTML(ticket TicketEmail) string {
       <tr>
         <td align="center" style="padding:26px 14px 34px;">
           <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;max-width:560px;">
-            <tr>
-              <td style="padding:0 6px 18px;">
-                <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;">
-                  <tr>
-                    <td style="width:104px;padding:0 12px 0 0;vertical-align:middle;">
-                      <img src="cid:brand-logo" alt="Fayrly" width="104" height="38" style="display:block;width:104px;height:auto;border:0;outline:none;text-decoration:none;" />
-                    </td>
-                    <td style="padding:0 0 0 12px;vertical-align:middle;border-left:1px solid #d9e2dd;">
-                      <p style="margin:0;font-size:10.5px;line-height:1.45;font-weight:700;color:#334155;">%s</p>
-                      <p style="margin:3px 0 0;font-size:10px;line-height:1.55;color:#8a9a94;">%s</p>
-                    </td>
-                  </tr>
-                </table>
-              </td>
-            </tr>
+%s
             <tr>
               <td style="background:#ffffff;border-radius:18px;padding:30px 26px 28px;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
                 <h1 style="margin:0 0 18px;font-size:22px;line-height:1.3;font-weight:700;color:#0f172a;">Yay, tiket event kamu berhasil dibeli!</h1>
@@ -402,8 +651,7 @@ func ticketEmailHTML(ticket TicketEmail) string {
   </body>
 </html>`,
 		html.EscapeString(ticket.EventTitle),
-		html.EscapeString(companyName),
-		html.EscapeString(companyAddress),
+		emailHeader(),
 		greetingLine,
 		html.EscapeString(ticket.EventTitle),
 		html.EscapeString(ticket.InvoiceNumber),

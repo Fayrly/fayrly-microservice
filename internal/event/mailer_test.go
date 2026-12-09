@@ -37,6 +37,103 @@ func sampleTicket() TicketEmail {
 	}
 }
 
+func sampleInvoice() InvoiceEmail {
+	return InvoiceEmail{
+		To:            "budi@fayrly.test",
+		InvoiceNumber: "FAY-57c57ebd",
+		EventTitle:    "Midtrans Sandbox Test Night",
+		EventStartsAt: time.Date(2026, 12, 11, 3, 45, 0, 0, time.UTC),
+		VenueName:     "Fayrly Test Arena",
+		VenueAddress:  "Jl. Uji Pembayaran No. 1",
+		TicketName:    "CAT 2",
+		Quantity:      2,
+		UnitPrice:     150000,
+		TotalAmount:   300000,
+		Currency:      "IDR",
+		PaymentType:   "bank_transfer",
+		PaidAt:        time.Date(2026, 12, 9, 7, 5, 0, 0, time.UTC),
+	}
+}
+
+func TestGroupThousands(t *testing.T) {
+	cases := map[int64]string{0: "0", 500: "500", 150000: "150.000", 1250000: "1.250.000", -45000: "-45.000"}
+	for amount, want := range cases {
+		if got := groupThousands(amount); got != want {
+			t.Errorf("groupThousands(%d) = %q, want %q", amount, got, want)
+		}
+	}
+	if got, want := moneyLabel(300000, "IDR"), "Rp300.000"; got != want {
+		t.Fatalf("moneyLabel() = %q, want %q", got, want)
+	}
+}
+
+func TestInvoiceEmailSubject(t *testing.T) {
+	want := "Invoice Fayrly: Midtrans Sandbox Test Night (FAY-57c57ebd)"
+	if got := invoiceEmailSubject(sampleInvoice()); got != want {
+		t.Fatalf("invoiceEmailSubject() = %q, want %q", got, want)
+	}
+}
+
+func TestInvoiceEmailTextRendersAmounts(t *testing.T) {
+	text := invoiceEmailText(sampleInvoice())
+	for _, want := range []string{
+		"No. invoice   : FAY-57c57ebd",
+		"Status        : Lunas",
+		"Acara         : Midtrans Sandbox Test Night",
+		"Jadwal        : 11 Dec 2026 10:45 WIB",
+		"1. CAT 2 — 2 × Rp150.000 = Rp300.000",
+		"Total dibayar : Rp300.000",
+		"Metode bayar  : Transfer bank (Virtual Account)",
+		"Dibayar pada  : 9 Desember 2026, 14:05 WIB",
+		"PT Fatamorgana Abadi Indah Harapan Angkasa",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text invoice tidak memuat %q\n%s", want, text)
+		}
+	}
+}
+
+func TestInvoiceEmailTextOmitsUnknownPayment(t *testing.T) {
+	invoice := sampleInvoice()
+	invoice.PaymentType = ""
+	invoice.PaidAt = time.Time{}
+	text := invoiceEmailText(invoice)
+	if strings.Contains(text, "Metode bayar") || strings.Contains(text, "Dibayar pada") {
+		t.Fatalf("text invoice tidak boleh memuat metode/tanggal kosong\n%s", text)
+	}
+}
+
+func TestInvoiceEmailHTMLRendersAmountsAndEscapes(t *testing.T) {
+	invoice := sampleInvoice()
+	invoice.EventTitle = `<script>alert("x")</script>`
+	invoice.TicketName = "CAT <2>"
+	page := invoiceEmailHTML(invoice)
+
+	if strings.Contains(page, "<script>") {
+		t.Fatalf("judul acara tidak di-escape:\n%s", page)
+	}
+	for _, want := range []string{
+		"&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;",
+		"CAT &lt;2&gt;",
+		"Pembayaran kamu sudah kami terima",
+		"FAY-57c57ebd",
+		">Lunas<",
+		"2 &times; Rp150.000",
+		"Rp300.000",
+		"Total dibayar",
+		"Transfer bank (Virtual Account)",
+		"dibayar 9 Desember 2026, 14:05 WIB",
+		"11 Desember 2026, 10:45 WIB",
+		`src="cid:brand-logo"`,
+		"PT Fatamorgana Abadi Indah Harapan Angkasa",
+		"Pacific Century Place SCBD, Tower A Lt. 12",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("html invoice tidak memuat %q", want)
+		}
+	}
+}
+
 func TestEventDateLabelUsesWIB(t *testing.T) {
 	at := time.Date(2026, 12, 11, 3, 45, 0, 0, time.UTC)
 	if got, want := eventDateLabel(at), "11 Dec 2026 10:45 WIB"; got != want {
@@ -220,6 +317,40 @@ func TestResendMailerPostsInlineQR(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(brandLogoPNG), "\x89PNG") {
 		t.Fatal("aset logo bukan PNG yang valid")
+	}
+}
+
+func TestResendMailerPostsInvoiceWithoutQR(t *testing.T) {
+	var got resendTicketPayload
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode payload: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	mailer := &resendTicketMailer{
+		apiKey: "re_test_key",
+		from:   "Fayrly <tickets@fayrly.my.id>",
+		client: server.Client(),
+	}
+	mailer.client.Transport = rewriteTransport{target: server.URL, base: http.DefaultTransport}
+
+	if err := mailer.SendInvoice(context.Background(), sampleInvoice()); err != nil {
+		t.Fatalf("SendInvoice() error = %v", err)
+	}
+	if len(got.To) != 1 || got.To[0] != "budi@fayrly.test" {
+		t.Fatalf("payload penerima salah: %+v", got)
+	}
+	if !strings.Contains(got.Subject, "Invoice Fayrly") || !strings.Contains(got.Subject, "FAY-57c57ebd") {
+		t.Fatalf("subject invoice salah: %q", got.Subject)
+	}
+	if !strings.Contains(got.HTML, "Rp300.000") || !strings.Contains(got.Text, "Rp300.000") {
+		t.Fatal("invoice harus memuat total pembayaran")
+	}
+	if len(got.Attachments) != 1 || got.Attachments[0].ContentID != "brand-logo" {
+		t.Fatalf("invoice hanya boleh melampirkan logo inline: %+v", got.Attachments)
 	}
 }
 

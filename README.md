@@ -264,7 +264,9 @@ address containing only the tickets held by that address. Every ticket renders
 its QR code inline (Resend `attachments` with `content_id`) and the QR encodes
 `{TICKET_VERIFY_BASE_URL}/t/<token>`, so a stock phone camera is enough to scan
 it. The email repeats the event, schedule, venue, ticket type and attendee name;
-prices and payment details stay in the invoice. Delivery uses Resend when
+it carries no prices. The buyer address gets one separate invoice email per
+order: invoice number, event details, ticket breakdown, total paid, payment
+method and paid time, rendered in the body with no attachment. Delivery uses Resend when
 `RESEND_API_KEY` is set; otherwise it is skipped, and a delivery failure is
 logged without changing the order status. `MAIL_MODE=log` prints the email
 instead of sending it.

@@ -83,6 +83,24 @@ type ticketEmailTicket struct {
 	AttendeeName string
 }
 
+// invoiceEmailData is the paid order snapshot used for the buyer receipt.
+type invoiceEmailData struct {
+	To            string
+	InvoiceNumber string
+	EventTitle    string
+	EventStartsAt time.Time
+	VenueName     string
+	VenueAddress  string
+	TicketName    string
+	Quantity      int
+	UnitPrice     int64
+	TotalAmount   int64
+	Currency      string
+	PaymentType   string
+	PaymentMethod string
+	PaidAt        time.Time
+}
+
 // normalizeAttendees trims the attendee fields and validates phone numbers.
 func normalizeAttendees(attendees []TicketAttendee) ([]TicketAttendee, error) {
 	out := make([]TicketAttendee, 0, len(attendees))
@@ -234,6 +252,54 @@ func (r *Repository) TicketEmails(ctx context.Context, orderID string) ([]ticket
 		emails = append(emails, *groups[email])
 	}
 	return emails, nil
+}
+
+// InvoiceEmailData loads the buyer address and the amounts of a paid order. The
+// invoice goes to the buyer, not to the ticket holders, so a shared inbox still
+// gets one receipt.
+func (r *Repository) InvoiceEmailData(ctx context.Context, orderID string) (*invoiceEmailData, error) {
+	var row struct {
+		BuyerEmail    string
+		EventTitle    string
+		TicketName    string
+		Quantity      int
+		UnitPrice     int64
+		TotalAmount   int64
+		Currency      string
+		PaymentType   string
+		PaymentMethod string
+		PaidAt        time.Time
+		EventStartsAt time.Time
+		VenueName     string
+		VenueAddress  string
+	}
+	err := r.db.WithContext(ctx).Raw(`SELECT o.buyer_email,o.event_title,o.ticket_name,o.quantity,o.unit_price,
+		o.gross_amount AS total_amount,btrim(o.currency) AS currency,o.payment_type,o.payment_method,
+		o.updated_at AS paid_at,e.starts_at AS event_starts_at,e.venue_name,e.venue_address
+		FROM event_ticket_orders o JOIN events e ON e.id=o.event_id
+		WHERE o.id=?::uuid`, orderID).Scan(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(row.EventTitle) == "" {
+		return nil, ErrOrderNotFound
+	}
+	return &invoiceEmailData{
+		To:            strings.ToLower(strings.TrimSpace(row.BuyerEmail)),
+		InvoiceNumber: makeInvoiceNumber(orderID),
+		EventTitle:    row.EventTitle,
+		EventStartsAt: row.EventStartsAt,
+		VenueName:     row.VenueName,
+		VenueAddress:  row.VenueAddress,
+		TicketName:    row.TicketName,
+		Quantity:      row.Quantity,
+		UnitPrice:     row.UnitPrice,
+		TotalAmount:   row.TotalAmount,
+		Currency:      row.Currency,
+		PaymentType:   row.PaymentType,
+		PaymentMethod: row.PaymentMethod,
+		PaidAt:        row.PaidAt,
+	}, nil
 }
 
 // buildTicketEmail renders an attendee's tickets, including a scannable QR per
