@@ -77,12 +77,13 @@ func TestInvoiceEmailSubject(t *testing.T) {
 func TestInvoiceEmailTextRendersAmounts(t *testing.T) {
 	text := invoiceEmailText(sampleInvoice())
 	for _, want := range []string{
-		"No. invoice   : FAY-57c57ebd",
-		"Jadwal        : 11 Dec 2026 10:45 WIB",
+		"INVOICE FAY-57c57ebd — LUNAS",
+		"Ditagihkan kepada : budi@fayrly.test",
+		"Jadwal acara      : 11 Desember 2026, 10:45 WIB",
 		"CAT 2 — 2 × Rp150.000 = Rp300.000",
-		"Total dibayar : Rp300.000",
-		"Metode bayar  : Transfer bank (Virtual Account)",
-		"Dibayar pada  : 9 Desember 2026, 14:05 WIB",
+		"Total dibayar     : Rp300.000",
+		"Metode bayar      : Transfer bank (Virtual Account)",
+		"Dibayar pada      : 9 Desember 2026, 14:05 WIB",
 		"PT Fatamorgana Abadi Indah Harapan Angkasa",
 	} {
 		if !strings.Contains(text, want) {
@@ -113,14 +114,16 @@ func TestInvoiceEmailHTMLRendersAmountsAndEscapes(t *testing.T) {
 	for _, want := range []string{
 		"&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;",
 		"CAT &lt;2&gt;",
-		"Pembayaran kamu sudah kami terima",
+		"Ditagihkan kepada",
+		"budi@fayrly.test",
 		"FAY-57c57ebd",
 		">Lunas<",
-		"2 &times; Rp150.000",
+		">2</td>",
+		"Rp150.000",
 		"Rp300.000",
 		"Total dibayar",
 		"Transfer bank (Virtual Account)",
-		"dibayar 9 Desember 2026, 14:05 WIB",
+		"9 Desember 2026, 14:05 WIB",
 		"11 Desember 2026, 10:45 WIB",
 		`src="cid:brand-logo"`,
 		"PT Fatamorgana Abadi Indah Harapan Angkasa",

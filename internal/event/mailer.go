@@ -413,25 +413,31 @@ func invoiceEmailSubject(invoice InvoiceEmail) string {
 
 func invoiceEmailText(invoice InvoiceEmail) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Halo,\n\nTerima kasih sudah membeli tiket %q. Pembayaran kamu sudah lunas, dan ini invoice resminya.\n\n", invoice.EventTitle)
-	fmt.Fprintf(&b, "No. invoice   : %s\n", invoice.InvoiceNumber)
-	fmt.Fprintf(&b, "Jadwal        : %s\n", eventDateLabel(invoice.EventStartsAt))
-	if name := strings.TrimSpace(invoice.VenueName); name != "" {
-		fmt.Fprintf(&b, "Lokasi        : %s\n", name)
+	fmt.Fprintf(&b, "INVOICE %s — LUNAS\n\n", invoice.InvoiceNumber)
+	if to := strings.TrimSpace(invoice.To); to != "" {
+		fmt.Fprintf(&b, "Ditagihkan kepada : %s\n", to)
 	}
-	if address := strings.TrimSpace(invoice.VenueAddress); address != "" {
-		fmt.Fprintf(&b, "Alamat        : %s\n", address)
-	}
-	fmt.Fprintf(&b, "\n%s — %d × %s = %s\n", invoice.TicketName, invoice.Quantity,
-		moneyLabel(invoice.UnitPrice, invoice.Currency), moneyLabel(invoice.TotalAmount, invoice.Currency))
-	fmt.Fprintf(&b, "Total dibayar : %s\n", moneyLabel(invoice.TotalAmount, invoice.Currency))
 	if method := paymentTypeLabel(invoice.PaymentType); method != "" {
-		fmt.Fprintf(&b, "Metode bayar  : %s\n", method)
+		fmt.Fprintf(&b, "Metode bayar      : %s\n", method)
 	}
 	if !invoice.PaidAt.IsZero() {
-		fmt.Fprintf(&b, "Dibayar pada  : %s\n", eventDateLabelFriendly(invoice.PaidAt))
+		fmt.Fprintf(&b, "Dibayar pada      : %s\n", eventDateLabelFriendly(invoice.PaidAt))
 	}
-	b.WriteString("\nE-tiket dan QR-nya sudah kami kirim ke pemegang tiket. Simpan email ini sebagai bukti pembayaran.\n\n")
+	if !invoice.EventStartsAt.IsZero() {
+		fmt.Fprintf(&b, "Jadwal acara      : %s\n", eventDateLabelFriendly(invoice.EventStartsAt))
+	}
+	fmt.Fprintf(&b, "\nRINCIAN PESANAN\n")
+	fmt.Fprintf(&b, "%s — %d × %s = %s\n", invoice.TicketName, invoice.Quantity,
+		moneyLabel(invoice.UnitPrice, invoice.Currency), moneyLabel(invoice.TotalAmount, invoice.Currency))
+	fmt.Fprintf(&b, "Total dibayar     : %s\n", moneyLabel(invoice.TotalAmount, invoice.Currency))
+	if name := strings.TrimSpace(invoice.VenueName); name != "" {
+		fmt.Fprintf(&b, "Lokasi            : %s\n", name)
+	}
+	if address := strings.TrimSpace(invoice.VenueAddress); address != "" {
+		fmt.Fprintf(&b, "Alamat            : %s\n", address)
+	}
+	b.WriteString("\nE-tiket dan QR-nya sudah kami kirim ke email pemegang tiket. Simpan email ini sebagai bukti pembayaran.\n\n")
+	b.WriteString("Ada yang kurang jelas soal tagihan ini? Hubungi penyelenggara acara lewat halaman event di fayrly.my.id, atau balas email ini.\n\n")
 	b.WriteString("Salam hangat,\nTim Fayrly\n")
 	fmt.Fprintf(&b, "\n%s\n%s\n", companyName, companyAddress)
 	return b.String()
@@ -494,63 +500,106 @@ func eventPlaceHTML(startsAt time.Time, venueName, venueAddress string) string {
 		`<td style="vertical-align:top;">` + place + `</td></tr></table>`
 }
 
+// emailMetaLabelStyle is the small uppercase caption above a value column.
+const emailMetaLabelStyle = "margin:0 0 5px;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#64748b;font-weight:700;"
+
+// invoiceEmailHTML renders a billing document: invoice number and status on top,
+// who is billed, a priced line item and the total. It deliberately does not look
+// like the e-ticket that goes to the attendees.
 func invoiceEmailHTML(invoice InvoiceEmail) string {
-	payment := html.EscapeString(paymentTypeLabel(invoice.PaymentType))
+	issued := ""
 	if !invoice.PaidAt.IsZero() {
-		paidAt := "dibayar " + html.EscapeString(eventDateLabelFriendly(invoice.PaidAt))
-		if payment != "" {
-			payment += " &middot; "
-		}
-		payment += paidAt
+		issued = `<p style="margin:7px 0 0;font-size:13px;color:#64748b;">` + html.EscapeString(eventDateLabelFriendly(invoice.PaidAt)) + `</p>`
 	}
-	paymentNote := ""
-	if payment != "" {
-		paymentNote = `<p style="margin:12px 0 0;font-size:13px;line-height:1.6;color:#64748b;">` + payment + `</p>`
+	head := `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;"><tr>` +
+		`<td style="vertical-align:top;">` +
+		`<p style="` + emailMetaLabelStyle + `">Invoice</p>` +
+		`<p style="margin:0;font-size:24px;line-height:1.25;font-weight:700;color:#0f172a;">` + html.EscapeString(invoice.InvoiceNumber) + `</p>` +
+		`</td>` +
+		`<td style="vertical-align:top;text-align:right;">` +
+		`<span style="display:inline-block;padding:4px 12px;border-radius:999px;background:#def5e5;color:#1a4a3d;font-size:12px;font-weight:700;">Lunas</span>` +
+		issued +
+		`</td></tr></table>`
+
+	billedTo := strings.TrimSpace(invoice.To)
+	if billedTo == "" {
+		billedTo = "Pembeli"
+	}
+	parties := `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;"><tr>` +
+		`<td style="width:50%;vertical-align:top;padding:0 12px 0 0;">` +
+		`<p style="` + emailMetaLabelStyle + `">Ditagihkan kepada</p>` +
+		`<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;word-break:break-all;">` + html.EscapeString(billedTo) + `</p>` +
+		`</td>`
+	if method := paymentTypeLabel(invoice.PaymentType); method != "" {
+		parties += `<td style="vertical-align:top;padding:0 0 0 12px;">` +
+			`<p style="` + emailMetaLabelStyle + `">Metode bayar</p>` +
+			`<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;">` + html.EscapeString(method) + `</p>` +
+			`</td>`
+	}
+	parties += `</tr></table>`
+
+	column := "padding:0 0 9px;border-bottom:1px solid #e8ecea;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#64748b;font-weight:700;"
+	lineItem := `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;"><tr>` +
+		`<td style="` + column + `">Deskripsi</td>` +
+		`<td style="` + column + `text-align:center;">Qty</td>` +
+		`<td style="` + column + `text-align:right;">Harga</td>` +
+		`<td style="` + column + `text-align:right;">Jumlah</td>` +
+		`</tr><tr>` +
+		`<td style="padding:12px 10px 0 0;vertical-align:top;">` +
+		`<p style="margin:0;font-size:14px;line-height:1.5;font-weight:700;color:#0f172a;">` + html.EscapeString(invoice.TicketName) + `</p>` +
+		`<p style="margin:3px 0 0;font-size:12px;line-height:1.6;color:#64748b;">` + html.EscapeString(invoice.EventTitle) + `</p>` +
+		`</td>` +
+		fmt.Sprintf(`<td style="padding:12px 0 0;vertical-align:top;text-align:center;font-size:14px;color:#334155;">%d</td>`, invoice.Quantity) +
+		`<td style="padding:12px 0 0 10px;vertical-align:top;text-align:right;white-space:nowrap;font-size:14px;color:#334155;">` + moneyLabel(invoice.UnitPrice, invoice.Currency) + `</td>` +
+		`<td style="padding:12px 0 0 10px;vertical-align:top;text-align:right;white-space:nowrap;font-size:14px;font-weight:700;color:#0f172a;">` + moneyLabel(invoice.TotalAmount, invoice.Currency) + `</td>` +
+		`</tr></table>`
+
+	eventInfo := ""
+	if !invoice.EventStartsAt.IsZero() {
+		eventInfo += `<p style="margin:0 0 4px;font-size:13px;line-height:1.7;color:#475569;"><strong style="color:#334155;">Jadwal</strong> &middot; ` + html.EscapeString(eventDateLabelFriendly(invoice.EventStartsAt)) + `</p>`
+	}
+	venue := strings.Join(nonEmpty(invoice.VenueName, invoice.VenueAddress), ", ")
+	if venue != "" {
+		eventInfo += `<p style="margin:0;font-size:13px;line-height:1.7;color:#475569;"><strong style="color:#334155;">Lokasi</strong> &middot; ` + html.EscapeString(venue) + `</p>`
+	}
+	if eventInfo != "" {
+		eventInfo = emailDividerHTML + eventInfo
 	}
 
-	lineItem := fmt.Sprintf(`<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;"><tr>`+
-		`<td style="vertical-align:top;padding:0 12px 0 0;"><p style="margin:0;font-size:15px;font-weight:700;color:#0f172a;">%s</p>`+
-		`<p style="margin:3px 0 0;font-size:13px;color:#64748b;">%d &times; %s</p></td>`+
-		`<td style="vertical-align:top;text-align:right;white-space:nowrap;"><p style="margin:0;font-size:15px;font-weight:700;color:#0f172a;">%s</p></td>`+
-		`</tr></table>`,
-		html.EscapeString(invoice.TicketName), invoice.Quantity,
-		moneyLabel(invoice.UnitPrice, invoice.Currency), moneyLabel(invoice.TotalAmount, invoice.Currency))
-
-	body := fmt.Sprintf(`<h1 style="margin:0 0 18px;font-size:22px;line-height:1.3;font-weight:700;color:#0f172a;">Pembayaran kamu sudah kami terima</h1>
-                <p style="margin:0 0 12px;font-size:15px;color:#334155;">Hai,</p>
-                <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">Terima kasih sudah beli tiket &#8220;%s&#8221;. Ini invoice resmi untuk pesananmu &#8212; simpan email ini sebagai bukti pembayaran.</p>
-                <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;"><tr>
-                  <td style="vertical-align:middle;"><p style="margin:0;font-size:14px;color:#64748b;">No. invoice : <strong style="color:#0f172a;">%s</strong></p></td>
-                  <td style="vertical-align:middle;text-align:right;"><span style="display:inline-block;padding:4px 12px;border-radius:999px;background:#def5e5;color:#1a4a3d;font-size:12px;font-weight:700;">Lunas</span></td>
-                </tr></table>
-                %s
-                <h2 style="margin:0 0 12px;font-size:20px;line-height:1.35;font-weight:700;color:#0f172a;">%s</h2>
+	body := fmt.Sprintf(`%s
                 %s
                 %s
-                <p style="margin:0 0 14px;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#64748b;font-weight:700;">Rincian pesanan</p>
+                <p style="margin:16px 0 18px;font-size:14px;line-height:1.7;color:#334155;">Pembayaran untuk &#8220;%s&#8221; sudah kami terima. Ini invoice resmi pesananmu &#8212; simpan email ini sebagai bukti pembayaran.</p>
+                %s
+                <p style="margin:0 0 12px;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#64748b;font-weight:700;">Rincian pesanan</p>
                 %s
                 <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%%;margin:16px 0 0;background:#f1f5f3;border-radius:12px;"><tr>
                   <td style="padding:14px 16px;font-size:14px;font-weight:700;color:#334155;">Total dibayar</td>
                   <td style="padding:14px 16px;font-size:18px;font-weight:700;color:#1a4a3d;text-align:right;white-space:nowrap;">%s</td>
                 </tr></table>
                 %s
-                %s
-                <p style="margin:0 0 12px;font-size:13px;line-height:1.7;color:#475569;">E-tiket dan QR-nya sudah kami kirim ke email pemegang tiket. Simpan email ini sebagai bukti pembayaran.</p>
+                <p style="margin:0 0 12px;font-size:13px;line-height:1.7;color:#475569;">E-tiket dan QR-nya sudah kami kirim ke email pemegang tiket.</p>
                 <p style="margin:0;font-size:13px;line-height:1.7;color:#475569;">Ada yang kurang jelas soal tagihan ini? Hubungi penyelenggara acara lewat halaman event di fayrly.my.id, atau balas email ini.</p>`,
+		head, emailDividerHTML, parties,
 		html.EscapeString(invoice.EventTitle),
-		html.EscapeString(invoice.InvoiceNumber),
-		emailDividerHTML,
-		html.EscapeString(invoice.EventTitle),
-		eventPlaceHTML(invoice.EventStartsAt, invoice.VenueName, invoice.VenueAddress),
-		emailDividerHTML,
-		lineItem,
+		emailDividerHTML, lineItem,
 		moneyLabel(invoice.TotalAmount, invoice.Currency),
-		paymentNote,
-		emailDividerHTML,
+		eventInfo,
 	)
 
 	return emailShell("Invoice "+invoice.InvoiceNumber, body,
 		"Email otomatis dari Fayrly, nggak perlu dibalas. Invoice ini dibuat otomatis setelah pembayaran dikonfirmasi.")
+}
+
+// nonEmpty drops blank values so joined address parts skip missing venues.
+func nonEmpty(values ...string) []string {
+	kept := make([]string, 0, len(values))
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			kept = append(kept, trimmed)
+		}
+	}
+	return kept
 }
 
 func ticketEmailHTML(ticket TicketEmail) string {
