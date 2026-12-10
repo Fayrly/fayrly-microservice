@@ -22,8 +22,8 @@ import (
 //go:embed assets/brand-logo.png
 var brandLogoPNG []byte
 
-// paymentIconAssets holds the glyphs shown next to the payment method on the
-// invoice. Email clients do not render SVG, so the icons ship as PNG.
+// paymentIconAssets holds the brand marks shown on the invoice. Email clients do
+// not render SVG, so the logos ship as PNG.
 //
 //go:embed assets/payments/*.png
 var paymentIconAssets embed.FS
@@ -77,6 +77,7 @@ type InvoiceEmail struct {
 	TotalAmount   int64
 	Currency      string
 	PaymentType   string
+	PaymentMethod string
 	PaidAt        time.Time
 }
 
@@ -243,41 +244,73 @@ func resendLogoAttachments() []resendAttachment {
 	}}
 }
 
-// paymentIconFile picks the glyph for the method the buyer paid with. Every
-// virtual-account channel shares the bank glyph.
-func paymentIconFile(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "bank_transfer", "bca_va", "bni_va", "bri_va", "permata_va", "mandiri_va", "echannel":
-		return "bank"
-	case "qris":
-		return "qris"
-	case "gopay":
-		return "wallet"
-	case "credit_card":
-		return "card"
+// paymentLogo is one brand mark on the invoice. Width and Height are the display
+// size in pixels; the PNG is twice that size so it stays sharp on retina screens.
+type paymentLogo struct {
+	File   string
+	Width  int
+	Height int
+}
+
+// paymentLogos maps a payment channel to its real brand mark, so a BRI virtual
+// account shows the BRI logo instead of a generic bank glyph.
+var paymentLogos = map[string]paymentLogo{
+	"bca":     {File: "bca", Width: 58, Height: 18},
+	"bni":     {File: "bni", Width: 62, Height: 18},
+	"bri":     {File: "bri", Width: 22, Height: 22},
+	"mandiri": {File: "mandiri", Width: 62, Height: 18},
+	"permata": {File: "permata", Width: 73, Height: 18},
+	"qris":    {File: "qris", Width: 48, Height: 18},
+	"gopay":   {File: "gopay", Width: 77, Height: 18},
+	"card":    {File: "card", Width: 22, Height: 22},
+}
+
+// paymentLogoKey picks the brand mark for the method the buyer paid with. The
+// checkout method names the bank, so it wins over the generic Midtrans type.
+func paymentLogoKey(method, paymentType string) string {
+	for _, value := range []string{method, paymentType} {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "bca_va":
+			return "bca"
+		case "bni_va":
+			return "bni"
+		case "bri_va":
+			return "bri"
+		case "permata_va":
+			return "permata"
+		case "mandiri_va", "echannel":
+			return "mandiri"
+		case "qris":
+			return "qris"
+		case "gopay":
+			return "gopay"
+		case "credit_card":
+			return "card"
+		}
 	}
 	return ""
 }
 
-// invoicePaymentIcon returns the PNG for the method on the invoice. Unknown
-// methods get no icon, so the invoice still renders as text only.
-func invoicePaymentIcon(invoice InvoiceEmail) ([]byte, bool) {
-	file := paymentIconFile(invoice.PaymentType)
-	if file == "" {
-		return nil, false
+// invoicePaymentLogo returns the PNG and its display size for the method on the
+// invoice. A method without a known brand mark gets no logo, so the invoice
+// still renders as text only.
+func invoicePaymentLogo(invoice InvoiceEmail) ([]byte, paymentLogo, bool) {
+	logo, ok := paymentLogos[paymentLogoKey(invoice.PaymentMethod, invoice.PaymentType)]
+	if !ok {
+		return nil, paymentLogo{}, false
 	}
-	png, err := paymentIconAssets.ReadFile("assets/payments/" + file + ".png")
+	png, err := paymentIconAssets.ReadFile("assets/payments/" + logo.File + ".png")
 	if err != nil {
-		return nil, false
+		return nil, paymentLogo{}, false
 	}
-	return png, true
+	return png, logo, true
 }
 
 // invoiceAttachments inlines the logo plus the payment icon when the method is
 // known. Nothing else is attached: the invoice is the email body.
 func invoiceAttachments(invoice InvoiceEmail) []resendAttachment {
 	attachments := resendLogoAttachments()
-	if icon, ok := invoicePaymentIcon(invoice); ok {
+	if icon, _, ok := invoicePaymentLogo(invoice); ok {
 		attachments = append(attachments, resendAttachment{
 			Content:   base64.StdEncoding.EncodeToString(icon),
 			Filename:  "metode-bayar.png",
@@ -586,10 +619,8 @@ func invoiceEmailHTML(invoice InvoiceEmail) string {
 		`</td>`
 	if method := paymentTypeLabel(invoice.PaymentType); method != "" {
 		value := `<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;">` + html.EscapeString(method) + `</p>`
-		if _, ok := invoicePaymentIcon(invoice); ok {
-			value = `<table role="presentation" cellpadding="0" cellspacing="0"><tr>` +
-				`<td style="padding:0 8px 0 0;vertical-align:middle;"><img src="cid:` + paymentIconContentID + `" alt="" width="22" height="22" style="display:block;width:22px;height:22px;border:0;outline:none;" /></td>` +
-				`<td style="vertical-align:middle;">` + value + `</td></tr></table>`
+		if _, logo, ok := invoicePaymentLogo(invoice); ok {
+			value = fmt.Sprintf(`<p style="margin:0 0 6px;line-height:0;"><img src="cid:%s" alt="" width="%d" height="%d" style="display:block;width:%dpx;height:%dpx;border:0;outline:none;" /></p>`, paymentIconContentID, logo.Width, logo.Height, logo.Width, logo.Height) + value
 		}
 		parties += `<td style="vertical-align:top;padding:0 0 0 12px;">` +
 			`<p style="` + emailMetaLabelStyle + `">Metode bayar</p>` + value +

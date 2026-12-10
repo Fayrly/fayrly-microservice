@@ -51,6 +51,7 @@ func sampleInvoice() InvoiceEmail {
 		TotalAmount:   300000,
 		Currency:      "IDR",
 		PaymentType:   "bank_transfer",
+		PaymentMethod: "bca_va",
 		PaidAt:        time.Date(2026, 12, 9, 7, 5, 0, 0, time.UTC),
 	}
 }
@@ -361,39 +362,52 @@ func TestResendMailerPostsInvoiceWithoutQR(t *testing.T) {
 	}
 }
 
-func TestPaymentIconFollowsMethod(t *testing.T) {
-	cases := map[string]string{
-		"bank_transfer": "bank",
-		"bca_va":        "bank",
-		"echannel":      "bank",
-		"qris":          "qris",
-		"gopay":         "wallet",
-		"credit_card":   "card",
-		"":              "",
-		"shopeepay":     "",
+func TestPaymentLogoFollowsMethod(t *testing.T) {
+	cases := []struct {
+		method      string
+		paymentType string
+		want        string
+	}{
+		{"bca_va", "bank_transfer", "bca"},
+		{"bni_va", "bank_transfer", "bni"},
+		{"bri_va", "bank_transfer", "bri"},
+		{"permata_va", "bank_transfer", "permata"},
+		{"mandiri_va", "echannel", "mandiri"},
+		{"", "echannel", "mandiri"},
+		{"qris", "qris", "qris"},
+		{"gopay", "gopay", "gopay"},
+		{"", "credit_card", "card"},
+		{"", "bank_transfer", ""},
+		{"shopeepay", "", ""},
 	}
-	for method, want := range cases {
-		if got := paymentIconFile(method); got != want {
-			t.Errorf("paymentIconFile(%q) = %q, want %q", method, got, want)
+	for _, tc := range cases {
+		if got := paymentLogoKey(tc.method, tc.paymentType); got != tc.want {
+			t.Errorf("paymentLogoKey(%q, %q) = %q, want %q", tc.method, tc.paymentType, got, tc.want)
 		}
 	}
 
 	invoice := sampleInvoice()
+	invoice.PaymentMethod = ""
 	invoice.PaymentType = "shopeepay"
-	if _, ok := invoicePaymentIcon(invoice); ok {
-		t.Fatal("metode tanpa ikon seharusnya tidak dapat ikon")
+	if _, _, ok := invoicePaymentLogo(invoice); ok {
+		t.Fatal("metode tanpa logo seharusnya tidak dapat logo")
 	}
 	if len(invoiceAttachments(invoice)) != 1 {
-		t.Fatalf("invoice tanpa ikon hanya melampirkan logo: %+v", invoiceAttachments(invoice))
+		t.Fatalf("invoice tanpa logo hanya melampirkan logo: %+v", invoiceAttachments(invoice))
 	}
 
-	invoice.PaymentType = "qris"
-	icon, ok := invoicePaymentIcon(invoice)
-	if !ok || len(icon) == 0 || !strings.HasPrefix(string(icon), "\x89PNG") {
-		t.Fatal("ikon QRIS harus berupa PNG")
+	invoice.PaymentMethod = "bri_va"
+	invoice.PaymentType = "bank_transfer"
+	logo, meta, ok := invoicePaymentLogo(invoice)
+	if !ok || len(logo) == 0 || !strings.HasPrefix(string(logo), "\x89PNG") {
+		t.Fatal("logo BRI harus berupa PNG")
 	}
-	if !strings.Contains(invoiceEmailHTML(invoice), `src="cid:pay-icon"`) {
-		t.Fatal("html invoice harus memuat ikon QRIS")
+	if meta.Width != 22 || meta.Height != 22 {
+		t.Fatalf("ukuran logo BRI = %dx%d, want 22x22", meta.Width, meta.Height)
+	}
+	page := invoiceEmailHTML(invoice)
+	if !strings.Contains(page, `src="cid:pay-icon"`) || !strings.Contains(page, `width="22" height="22"`) {
+		t.Fatal("html invoice harus memuat logo BRI")
 	}
 }
 

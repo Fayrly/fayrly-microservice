@@ -249,6 +249,7 @@ func (r *Repository) InvoiceEmail(ctx context.Context, orderID string) (*Invoice
 		TotalAmount   int64
 		Currency      string
 		PaymentType   string
+		PaymentMethod string
 		PaidAt        time.Time
 		EventStartsAt time.Time
 		VenueName     string
@@ -257,6 +258,7 @@ func (r *Repository) InvoiceEmail(ctx context.Context, orderID string) (*Invoice
 	err := r.db.WithContext(ctx).Raw(`SELECT o.buyer_email,o.event_title,o.ticket_name,o.quantity,o.unit_price,
 		o.gross_amount AS total_amount,btrim(o.currency) AS currency,
 		COALESCE(NULLIF(btrim(o.payment_type),''),btrim(o.payment_method)) AS payment_type,
+		btrim(o.payment_method) AS payment_method,
 		o.updated_at AS paid_at,e.starts_at AS event_starts_at,e.venue_name,e.venue_address
 		FROM event_ticket_orders o JOIN events e ON e.id=o.event_id
 		WHERE o.id=?::uuid`, orderID).Scan(&row).Error
@@ -279,6 +281,7 @@ func (r *Repository) InvoiceEmail(ctx context.Context, orderID string) (*Invoice
 		TotalAmount:   row.TotalAmount,
 		Currency:      row.Currency,
 		PaymentType:   row.PaymentType,
+		PaymentMethod: row.PaymentMethod,
 		PaidAt:        row.PaidAt,
 	}, nil
 }

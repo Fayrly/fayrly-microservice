@@ -266,8 +266,11 @@ its QR code inline (Resend `attachments` with `content_id`) and the QR encodes
 it. The email repeats the event, schedule, venue, ticket type and attendee name;
 it carries no prices. The buyer address gets one separate invoice email per
 order: invoice number, bill-to address, ticket breakdown with unit price, total
-paid, payment method with an inline icon, and paid time, rendered in the body.
-The only attachments are the inline logo and payment icon; there is no PDF.
+paid, payment method with the real brand logo, and paid time, rendered in the
+body. The logo follows `payment_method` (`bca_va`, `bni_va`, `bri_va`,
+`permata_va`, `mandiri_va`/`echannel`, `qris`, `gopay`, `credit_card`), so a BRI
+virtual account shows the BRI mark; a method without a known logo gets no image.
+The only attachments are the inline logo and payment logo; there is no PDF.
 Delivery uses Resend when
 `RESEND_API_KEY` is set; otherwise it is skipped, and a delivery failure is
 logged without changing the order status. `MAIL_MODE=log` prints the email
