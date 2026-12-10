@@ -244,10 +244,12 @@ func resendLogoAttachments() []resendAttachment {
 	}}
 }
 
-// paymentLogo is one brand mark on the invoice. Width and Height are the display
-// size in pixels; the PNG is twice that size so it stays sharp on retina screens.
+// paymentLogo is one brand mark on the invoice. Name is the bank or wallet name
+// printed beside the mark. Width and Height are the display size in pixels; the
+// PNG is twice that size so it stays sharp on retina screens.
 type paymentLogo struct {
 	File   string
+	Name   string
 	Width  int
 	Height int
 }
@@ -255,13 +257,13 @@ type paymentLogo struct {
 // paymentLogos maps a payment channel to its real brand mark, so a BRI virtual
 // account shows the BRI logo instead of a generic bank glyph.
 var paymentLogos = map[string]paymentLogo{
-	"bca":     {File: "bca", Width: 58, Height: 18},
-	"bni":     {File: "bni", Width: 62, Height: 18},
-	"bri":     {File: "bri", Width: 22, Height: 22},
-	"mandiri": {File: "mandiri", Width: 62, Height: 18},
-	"permata": {File: "permata", Width: 73, Height: 18},
-	"qris":    {File: "qris", Width: 48, Height: 18},
-	"gopay":   {File: "gopay", Width: 77, Height: 18},
+	"bca":     {File: "bca", Name: "BCA", Width: 58, Height: 18},
+	"bni":     {File: "bni", Name: "BNI", Width: 62, Height: 18},
+	"bri":     {File: "bri", Name: "BRI", Width: 22, Height: 22},
+	"mandiri": {File: "mandiri", Name: "Mandiri", Width: 62, Height: 18},
+	"permata": {File: "permata", Name: "Permata", Width: 73, Height: 18},
+	"qris":    {File: "qris", Name: "QRIS", Width: 48, Height: 18},
+	"gopay":   {File: "gopay", Name: "GoPay", Width: 77, Height: 18},
 	"card":    {File: "card", Width: 22, Height: 22},
 }
 
@@ -304,6 +306,24 @@ func invoicePaymentLogo(invoice InvoiceEmail) ([]byte, paymentLogo, bool) {
 		return nil, paymentLogo{}, false
 	}
 	return png, logo, true
+}
+
+// paymentMethodParts splits the method into the brand the buyer recognises and
+// the payment kind, for example "BRI" and "Transfer bank (Virtual Account)". A
+// name that repeats, as with QRIS or GoPay, is written only once.
+func paymentMethodParts(invoice InvoiceEmail) (brand, descriptor string) {
+	if _, logo, ok := invoicePaymentLogo(invoice); ok {
+		brand = logo.Name
+	}
+	for _, value := range []string{invoice.PaymentType, invoice.PaymentMethod} {
+		if descriptor = paymentTypeLabel(value); descriptor != "" {
+			break
+		}
+	}
+	if strings.EqualFold(brand, descriptor) {
+		descriptor = ""
+	}
+	return brand, descriptor
 }
 
 // invoiceAttachments inlines the logo plus the payment icon when the method is
@@ -504,7 +524,14 @@ func invoiceEmailText(invoice InvoiceEmail) string {
 	if to := strings.TrimSpace(invoice.To); to != "" {
 		fmt.Fprintf(&b, "Ditagihkan kepada : %s\n", to)
 	}
-	if method := paymentTypeLabel(invoice.PaymentType); method != "" {
+	if brand, descriptor := paymentMethodParts(invoice); brand != "" || descriptor != "" {
+		method := descriptor
+		switch {
+		case brand != "" && descriptor != "":
+			method = brand + " — " + descriptor
+		case brand != "":
+			method = brand
+		}
 		fmt.Fprintf(&b, "Metode bayar      : %s\n", method)
 	}
 	if !invoice.PaidAt.IsZero() {
@@ -617,13 +644,31 @@ func invoiceEmailHTML(invoice InvoiceEmail) string {
 		`<p style="` + emailMetaLabelStyle + `">Ditagihkan kepada</p>` +
 		`<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;word-break:break-all;">` + html.EscapeString(billedTo) + `</p>` +
 		`</td>`
-	if method := paymentTypeLabel(invoice.PaymentType); method != "" {
-		value := `<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;">` + html.EscapeString(method) + `</p>`
-		if _, logo, ok := invoicePaymentLogo(invoice); ok {
-			value = fmt.Sprintf(`<p style="margin:0 0 6px;line-height:0;"><img src="cid:%s" alt="" width="%d" height="%d" style="display:block;width:%dpx;height:%dpx;border:0;outline:none;" /></p>`, paymentIconContentID, logo.Width, logo.Height, logo.Width, logo.Height) + value
+	if brand, descriptor := paymentMethodParts(invoice); brand != "" || descriptor != "" {
+		var value strings.Builder
+		_, logo, hasLogo := invoicePaymentLogo(invoice)
+		if hasLogo {
+			gutter := "0"
+			if brand != "" {
+				gutter = "8px"
+			}
+			value.WriteString(fmt.Sprintf(`<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;"><tr><td style="vertical-align:middle;padding:0 %s 0 0;line-height:0;"><img src="cid:%s" alt="" width="%d" height="%d" style="display:block;width:%dpx;height:%dpx;border:0;outline:none;" /></td>`, gutter, paymentIconContentID, logo.Width, logo.Height, logo.Width, logo.Height))
+			if brand != "" {
+				value.WriteString(`<td style="vertical-align:middle;font-size:14px;line-height:1.5;font-weight:700;color:#0f172a;">` + html.EscapeString(brand) + `</td>`)
+			}
+			value.WriteString(`</tr></table>`)
+		} else if brand != "" {
+			value.WriteString(`<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;">` + html.EscapeString(brand) + `</p>`)
+		}
+		if descriptor != "" {
+			style := "margin:4px 0 0;font-size:12px;line-height:1.5;color:#64748b;"
+			if brand == "" {
+				style = "margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;"
+			}
+			value.WriteString(`<p style="` + style + `">` + html.EscapeString(descriptor) + `</p>`)
 		}
 		parties += `<td style="vertical-align:top;padding:0 0 0 12px;">` +
-			`<p style="` + emailMetaLabelStyle + `">Metode bayar</p>` + value +
+			`<p style="` + emailMetaLabelStyle + `">Metode bayar</p>` + value.String() +
 			`</td>`
 	}
 	parties += `</tr></table>`

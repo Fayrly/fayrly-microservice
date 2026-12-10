@@ -83,7 +83,7 @@ func TestInvoiceEmailTextRendersAmounts(t *testing.T) {
 		"Jadwal acara      : 11 Desember 2026, 10:45 WIB",
 		"CAT 2 — 2 × Rp150.000 = Rp300.000",
 		"Total dibayar     : Rp300.000",
-		"Metode bayar      : Transfer bank (Virtual Account)",
+		"Metode bayar      : BCA — Transfer bank (Virtual Account)",
 		"Dibayar pada      : 9 Desember 2026, 14:05 WIB",
 		"PT Fatamorgana Abadi Indah Harapan Angkasa",
 	} {
@@ -96,6 +96,7 @@ func TestInvoiceEmailTextRendersAmounts(t *testing.T) {
 func TestInvoiceEmailTextOmitsUnknownPayment(t *testing.T) {
 	invoice := sampleInvoice()
 	invoice.PaymentType = ""
+	invoice.PaymentMethod = ""
 	invoice.PaidAt = time.Time{}
 	text := invoiceEmailText(invoice)
 	if strings.Contains(text, "Metode bayar") || strings.Contains(text, "Dibayar pada") {
@@ -402,12 +403,30 @@ func TestPaymentLogoFollowsMethod(t *testing.T) {
 	if !ok || len(logo) == 0 || !strings.HasPrefix(string(logo), "\x89PNG") {
 		t.Fatal("logo BRI harus berupa PNG")
 	}
+	if meta.Name != "BRI" {
+		t.Fatalf("nama logo BRI = %q, want BRI", meta.Name)
+	}
+	if brand, descriptor := paymentMethodParts(invoice); brand != "BRI" || descriptor != "Transfer bank (Virtual Account)" {
+		t.Fatalf("metode bayar BRI = %q / %q", brand, descriptor)
+	}
 	if meta.Width != 22 || meta.Height != 22 {
 		t.Fatalf("ukuran logo BRI = %dx%d, want 22x22", meta.Width, meta.Height)
 	}
 	page := invoiceEmailHTML(invoice)
 	if !strings.Contains(page, `src="cid:pay-icon"`) || !strings.Contains(page, `width="22" height="22"`) {
 		t.Fatal("html invoice harus memuat logo BRI")
+	}
+	if !strings.Contains(page, `>BRI</td>`) || !strings.Contains(page, "Transfer bank (Virtual Account)") {
+		t.Fatal("html invoice harus menulis BRI di samping logo dan jenis pembayarannya")
+	}
+	if text := invoiceEmailText(invoice); !strings.Contains(text, "Metode bayar      : BRI — Transfer bank (Virtual Account)") {
+		t.Fatalf("teks invoice salah: %q", text)
+	}
+
+	invoice.PaymentMethod = "qris"
+	invoice.PaymentType = "qris"
+	if brand, descriptor := paymentMethodParts(invoice); brand != "QRIS" || descriptor != "" {
+		t.Fatalf("QRIS tidak boleh ditulis dua kali: %q / %q", brand, descriptor)
 	}
 }
 
