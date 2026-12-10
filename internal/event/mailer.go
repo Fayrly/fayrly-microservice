@@ -245,25 +245,27 @@ func resendLogoAttachments() []resendAttachment {
 }
 
 // paymentLogo is one brand mark on the invoice. Name is the bank or wallet name
-// printed beside the mark. Width and Height are the display size in pixels; the
-// PNG is twice that size so it stays sharp on retina screens.
+// printed beside the mark, and Wordmark says the image already shows that name,
+// so the invoice must not print it twice. Width and Height are the display size
+// in pixels; the PNG is twice that size so it stays sharp on retina screens.
 type paymentLogo struct {
-	File   string
-	Name   string
-	Width  int
-	Height int
+	File     string
+	Name     string
+	Wordmark bool
+	Width    int
+	Height   int
 }
 
 // paymentLogos maps a payment channel to its real brand mark, so a BRI virtual
 // account shows the BRI logo instead of a generic bank glyph.
 var paymentLogos = map[string]paymentLogo{
-	"bca":     {File: "bca", Name: "BCA", Width: 58, Height: 18},
-	"bni":     {File: "bni", Name: "BNI", Width: 62, Height: 18},
+	"bca":     {File: "bca", Name: "BCA", Wordmark: true, Width: 58, Height: 18},
+	"bni":     {File: "bni", Name: "BNI", Wordmark: true, Width: 62, Height: 18},
 	"bri":     {File: "bri", Name: "BRI", Width: 22, Height: 22},
-	"mandiri": {File: "mandiri", Name: "Mandiri", Width: 62, Height: 18},
-	"permata": {File: "permata", Name: "Permata", Width: 73, Height: 18},
-	"qris":    {File: "qris", Name: "QRIS", Width: 48, Height: 18},
-	"gopay":   {File: "gopay", Name: "GoPay", Width: 77, Height: 18},
+	"mandiri": {File: "mandiri", Name: "Mandiri", Wordmark: true, Width: 62, Height: 18},
+	"permata": {File: "permata", Name: "Permata", Wordmark: true, Width: 73, Height: 18},
+	"qris":    {File: "qris", Name: "QRIS", Wordmark: true, Width: 48, Height: 18},
+	"gopay":   {File: "gopay", Name: "GoPay", Wordmark: true, Width: 77, Height: 18},
 	"card":    {File: "card", Width: 22, Height: 22},
 }
 
@@ -308,22 +310,29 @@ func invoicePaymentLogo(invoice InvoiceEmail) ([]byte, paymentLogo, bool) {
 	return png, logo, true
 }
 
-// paymentMethodParts splits the method into the brand the buyer recognises and
-// the payment kind, for example "BRI" and "Transfer bank (Virtual Account)". A
-// name that repeats, as with QRIS or GoPay, is written only once.
-func paymentMethodParts(invoice InvoiceEmail) (brand, descriptor string) {
+// paymentKind returns the payment kind in words, for example "Transfer bank
+// (Virtual Account)". The Midtrans type wins, the checkout method is the fallback.
+func paymentKind(invoice InvoiceEmail) string {
+	for _, value := range []string{invoice.PaymentType, invoice.PaymentMethod} {
+		if kind := paymentTypeLabel(value); kind != "" {
+			return kind
+		}
+	}
+	return ""
+}
+
+// paymentMethodParts splits the method into the brand and the payment kind for
+// the plain-text invoice, which has no logo. A name that repeats the kind, as with
+// QRIS or GoPay, is written only once.
+func paymentMethodParts(invoice InvoiceEmail) (brand, kind string) {
 	if _, logo, ok := invoicePaymentLogo(invoice); ok {
 		brand = logo.Name
 	}
-	for _, value := range []string{invoice.PaymentType, invoice.PaymentMethod} {
-		if descriptor = paymentTypeLabel(value); descriptor != "" {
-			break
-		}
+	kind = paymentKind(invoice)
+	if strings.EqualFold(brand, kind) {
+		kind = ""
 	}
-	if strings.EqualFold(brand, descriptor) {
-		descriptor = ""
-	}
-	return brand, descriptor
+	return brand, kind
 }
 
 // invoiceAttachments inlines the logo plus the payment icon when the method is
@@ -644,9 +653,18 @@ func invoiceEmailHTML(invoice InvoiceEmail) string {
 		`<p style="` + emailMetaLabelStyle + `">Ditagihkan kepada</p>` +
 		`<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;word-break:break-all;">` + html.EscapeString(billedTo) + `</p>` +
 		`</td>`
-	if brand, descriptor := paymentMethodParts(invoice); brand != "" || descriptor != "" {
+	_, logo, hasLogo := invoicePaymentLogo(invoice)
+	brand := ""
+	if hasLogo && !logo.Wordmark {
+		brand = logo.Name
+	}
+	descriptor := paymentKind(invoice)
+	if hasLogo && strings.EqualFold(logo.Name, descriptor) {
+		// The logo already names the method, so printing the kind repeats it.
+		descriptor = ""
+	}
+	if brand != "" || descriptor != "" || hasLogo {
 		var value strings.Builder
-		_, logo, hasLogo := invoicePaymentLogo(invoice)
 		if hasLogo {
 			gutter := "0"
 			if brand != "" {

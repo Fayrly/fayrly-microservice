@@ -425,8 +425,25 @@ func TestPaymentLogoFollowsMethod(t *testing.T) {
 
 	invoice.PaymentMethod = "qris"
 	invoice.PaymentType = "qris"
-	if brand, descriptor := paymentMethodParts(invoice); brand != "QRIS" || descriptor != "" {
-		t.Fatalf("QRIS tidak boleh ditulis dua kali: %q / %q", brand, descriptor)
+	if brand, kind := paymentMethodParts(invoice); brand != "QRIS" || kind != "" {
+		t.Fatalf("QRIS tidak boleh ditulis dua kali: %q / %q", brand, kind)
+	}
+	qrisPage := invoiceEmailHTML(invoice)
+	if !strings.Contains(qrisPage, `src="cid:pay-icon"`) {
+		t.Fatal("html invoice QRIS harus tetap menampilkan logo")
+	}
+	if strings.Contains(qrisPage, ">QRIS<") {
+		t.Fatal("html invoice tidak boleh menulis QRIS dua kali")
+	}
+
+	invoice.PaymentMethod = "bca_va"
+	invoice.PaymentType = "bank_transfer"
+	page = invoiceEmailHTML(invoice)
+	if strings.Contains(page, ">BCA<") {
+		t.Fatal("nama BCA tidak boleh dicetak lagi di samping logo wordmark")
+	}
+	if !strings.Contains(page, "Transfer bank (Virtual Account)") {
+		t.Fatal("html invoice harus menulis jenis pembayaran")
 	}
 }
 
