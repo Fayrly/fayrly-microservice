@@ -107,6 +107,29 @@ func TestCreateSnap(t *testing.T) {
 	}
 }
 
+func TestSalesClosed(t *testing.T) {
+	startsAt := time.Date(2026, 12, 1, 19, 0, 0, 0, time.UTC)
+	endsAt := startsAt.Add(3 * time.Hour)
+	cases := []struct {
+		name   string
+		now    time.Time
+		endsAt *time.Time
+		want   bool
+	}{
+		{"before start", startsAt.Add(-time.Hour), &endsAt, false},
+		{"during event", startsAt.Add(time.Hour), &endsAt, false},
+		{"after end", endsAt.Add(time.Minute), &endsAt, true},
+		{"exactly at end", endsAt, &endsAt, true},
+		{"no end time before start", startsAt.Add(-time.Minute), nil, false},
+		{"no end time after start", startsAt.Add(time.Minute), nil, true},
+	}
+	for _, tc := range cases {
+		if got := salesClosed(tc.now, startsAt, tc.endsAt); got != tc.want {
+			t.Fatalf("%s: salesClosed = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestInvoiceNumberIsStableAndDoesNotExposeOrderID(t *testing.T) {
 	orderID := "12345678-abcd-4def-8123-456789abcdef"
 	got := makeInvoiceNumber(orderID)

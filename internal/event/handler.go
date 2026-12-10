@@ -76,7 +76,7 @@ func (h *Handler) CreateTicketOrder(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, r, apierr.NotFound("ticket type"))
 		case errors.Is(err, ErrTicketsUnavailable), errors.Is(err, ErrPaymentInProgress):
 			httpx.Error(w, r, apierr.Conflict(err.Error()))
-		case errors.Is(err, ErrEventCapacityFull):
+		case errors.Is(err, ErrEventCapacityFull), errors.Is(err, ErrEventSalesClosed):
 			httpx.Error(w, r, apierr.Conflict(err.Error()))
 		case errors.Is(err, ErrUnsupportedCurrency):
 			httpx.Error(w, r, apierr.BadRequest(err.Error()))

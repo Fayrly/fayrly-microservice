@@ -31,6 +31,7 @@ var (
 	ErrMidtransUnavailable   = errors.New("Midtrans payment initialization failed")
 	ErrTicketTypeExists      = errors.New("ticket type name already exists for this event")
 	ErrTicketMailUnavailable = errors.New("ticket email delivery is not configured")
+	ErrEventSalesClosed      = errors.New("ticket sales for this event have closed")
 )
 
 type TicketType struct {
@@ -85,6 +86,16 @@ type TicketOrder struct {
 	RedirectURL   string     `json:"redirect_url,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// salesClosed reports whether ticket sales must stop. Sales close when the event
+// ends, or at its start time when the organizer sets no end time.
+func salesClosed(now, startsAt time.Time, endsAt *time.Time) bool {
+	closeAt := startsAt
+	if endsAt != nil {
+		closeAt = *endsAt
+	}
+	return !now.Before(closeAt)
 }
 
 // makeInvoiceNumber derives the customer-facing invoice number from an order
@@ -500,14 +511,19 @@ func (r *Repository) CreateTicketOrder(ctx context.Context, userID, buyerEmail, 
 			Currency      string
 			EventTitle    string
 			EventCapacity int
+			EventStartsAt time.Time
+			EventEndsAt   *time.Time
 		}
-		if err := tx.Raw(`SELECT t.id::text AS id,t.event_id::text AS event_id,t.name,t.price,btrim(e.currency) AS currency,e.title AS event_title,e.capacity AS event_capacity
+		if err := tx.Raw(`SELECT t.id::text AS id,t.event_id::text AS event_id,t.name,t.price,btrim(e.currency) AS currency,e.title AS event_title,e.capacity AS event_capacity,e.starts_at AS event_starts_at,e.ends_at AS event_ends_at
 			FROM event_ticket_types t JOIN events e ON e.id=t.event_id
 			WHERE t.id=?::uuid AND t.event_id=?::uuid AND t.active=true AND e.status IN ('published','ongoing') AND e.deleted_at IS NULL FOR UPDATE OF e,t`, ticketTypeID, eventID).Scan(&ticket).Error; err != nil {
 			return err
 		}
 		if ticket.ID == "" {
 			return ErrTicketNotFound
+		}
+		if salesClosed(time.Now(), ticket.EventStartsAt, ticket.EventEndsAt) {
+			return ErrEventSalesClosed
 		}
 		if ticket.Currency != "IDR" {
 			return ErrUnsupportedCurrency
