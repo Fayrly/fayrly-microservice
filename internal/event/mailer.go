@@ -3,7 +3,7 @@ package event
 import (
 	"bytes"
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -22,8 +22,18 @@ import (
 //go:embed assets/brand-logo.png
 var brandLogoPNG []byte
 
-// ticketLogoContentID is the CID the header image points at.
-const ticketLogoContentID = "brand-logo"
+// paymentIconAssets holds the glyphs shown next to the payment method on the
+// invoice. Email clients do not render SVG, so the icons ship as PNG.
+//
+//go:embed assets/payments/*.png
+var paymentIconAssets embed.FS
+
+// ticketLogoContentID and paymentIconContentID are the CIDs the inline images
+// point at.
+const (
+	ticketLogoContentID  = "brand-logo"
+	paymentIconContentID = "pay-icon"
+)
 
 // companyName and companyAddress are the legal-entity details printed beside
 // the logo in the email header and in the plain-text signature.
@@ -190,7 +200,7 @@ func (m *resendTicketMailer) SendInvoice(ctx context.Context, invoice InvoiceEma
 		Subject:     invoiceEmailSubject(invoice),
 		HTML:        invoiceEmailHTML(invoice),
 		Text:        invoiceEmailText(invoice),
-		Attachments: resendLogoAttachments(),
+		Attachments: invoiceAttachments(invoice),
 	})
 }
 
@@ -231,6 +241,50 @@ func resendLogoAttachments() []resendAttachment {
 		Filename:  "fayrly-logo.png",
 		ContentID: ticketLogoContentID,
 	}}
+}
+
+// paymentIconFile picks the glyph for the method the buyer paid with. Every
+// virtual-account channel shares the bank glyph.
+func paymentIconFile(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "bank_transfer", "bca_va", "bni_va", "bri_va", "permata_va", "mandiri_va", "echannel":
+		return "bank"
+	case "qris":
+		return "qris"
+	case "gopay":
+		return "wallet"
+	case "credit_card":
+		return "card"
+	}
+	return ""
+}
+
+// invoicePaymentIcon returns the PNG for the method on the invoice. Unknown
+// methods get no icon, so the invoice still renders as text only.
+func invoicePaymentIcon(invoice InvoiceEmail) ([]byte, bool) {
+	file := paymentIconFile(invoice.PaymentType)
+	if file == "" {
+		return nil, false
+	}
+	png, err := paymentIconAssets.ReadFile("assets/payments/" + file + ".png")
+	if err != nil {
+		return nil, false
+	}
+	return png, true
+}
+
+// invoiceAttachments inlines the logo plus the payment icon when the method is
+// known. Nothing else is attached: the invoice is the email body.
+func invoiceAttachments(invoice InvoiceEmail) []resendAttachment {
+	attachments := resendLogoAttachments()
+	if icon, ok := invoicePaymentIcon(invoice); ok {
+		attachments = append(attachments, resendAttachment{
+			Content:   base64.StdEncoding.EncodeToString(icon),
+			Filename:  "metode-bayar.png",
+			ContentID: paymentIconContentID,
+		})
+	}
+	return attachments
 }
 
 // resendAttachments inlines each QR image so it renders inside the email body.
@@ -531,9 +585,14 @@ func invoiceEmailHTML(invoice InvoiceEmail) string {
 		`<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;word-break:break-all;">` + html.EscapeString(billedTo) + `</p>` +
 		`</td>`
 	if method := paymentTypeLabel(invoice.PaymentType); method != "" {
+		value := `<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;">` + html.EscapeString(method) + `</p>`
+		if _, ok := invoicePaymentIcon(invoice); ok {
+			value = `<table role="presentation" cellpadding="0" cellspacing="0"><tr>` +
+				`<td style="padding:0 8px 0 0;vertical-align:middle;"><img src="cid:` + paymentIconContentID + `" alt="" width="22" height="22" style="display:block;width:22px;height:22px;border:0;outline:none;" /></td>` +
+				`<td style="vertical-align:middle;">` + value + `</td></tr></table>`
+		}
 		parties += `<td style="vertical-align:top;padding:0 0 0 12px;">` +
-			`<p style="` + emailMetaLabelStyle + `">Metode bayar</p>` +
-			`<p style="margin:0;font-size:14px;line-height:1.6;font-weight:700;color:#0f172a;">` + html.EscapeString(method) + `</p>` +
+			`<p style="` + emailMetaLabelStyle + `">Metode bayar</p>` + value +
 			`</td>`
 	}
 	parties += `</tr></table>`

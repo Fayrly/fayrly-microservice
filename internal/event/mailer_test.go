@@ -350,8 +350,50 @@ func TestResendMailerPostsInvoiceWithoutQR(t *testing.T) {
 	if !strings.Contains(got.HTML, "Rp300.000") || !strings.Contains(got.Text, "Rp300.000") {
 		t.Fatal("invoice harus memuat total pembayaran")
 	}
-	if len(got.Attachments) != 1 || got.Attachments[0].ContentID != "brand-logo" {
-		t.Fatalf("invoice hanya boleh melampirkan logo inline: %+v", got.Attachments)
+	if len(got.Attachments) != 2 || got.Attachments[0].ContentID != "brand-logo" {
+		t.Fatalf("invoice hanya boleh melampirkan logo dan ikon metode: %+v", got.Attachments)
+	}
+	if got.Attachments[1].ContentID != "pay-icon" || len(got.Attachments[1].Content) == 0 {
+		t.Fatalf("ikon metode bayar salah: %+v", got.Attachments[1])
+	}
+	if !strings.Contains(got.HTML, `src="cid:pay-icon"`) {
+		t.Fatal("html invoice harus menampilkan ikon metode bayar")
+	}
+}
+
+func TestPaymentIconFollowsMethod(t *testing.T) {
+	cases := map[string]string{
+		"bank_transfer": "bank",
+		"bca_va":        "bank",
+		"echannel":      "bank",
+		"qris":          "qris",
+		"gopay":         "wallet",
+		"credit_card":   "card",
+		"":              "",
+		"shopeepay":     "",
+	}
+	for method, want := range cases {
+		if got := paymentIconFile(method); got != want {
+			t.Errorf("paymentIconFile(%q) = %q, want %q", method, got, want)
+		}
+	}
+
+	invoice := sampleInvoice()
+	invoice.PaymentType = "shopeepay"
+	if _, ok := invoicePaymentIcon(invoice); ok {
+		t.Fatal("metode tanpa ikon seharusnya tidak dapat ikon")
+	}
+	if len(invoiceAttachments(invoice)) != 1 {
+		t.Fatalf("invoice tanpa ikon hanya melampirkan logo: %+v", invoiceAttachments(invoice))
+	}
+
+	invoice.PaymentType = "qris"
+	icon, ok := invoicePaymentIcon(invoice)
+	if !ok || len(icon) == 0 || !strings.HasPrefix(string(icon), "\x89PNG") {
+		t.Fatal("ikon QRIS harus berupa PNG")
+	}
+	if !strings.Contains(invoiceEmailHTML(invoice), `src="cid:pay-icon"`) {
+		t.Fatal("html invoice harus memuat ikon QRIS")
 	}
 }
 
